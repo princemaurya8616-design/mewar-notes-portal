@@ -1,0 +1,1775 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  KeyRound,
+  Megaphone,
+  RefreshCw,
+  Search,
+  Shield,
+  Trash2,
+  UploadCloud,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import DashboardHeader from '../components/DashboardHeader.jsx';
+import { apiRequest } from '../services/api.js';
+
+function generateStaffCredentials(role, deptCode) {
+  const prefix = role === 'hod' ? 'MU_HOD' : 'MU_TCH';
+  const dept = (deptCode || 'GEN').replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  const randNum = Math.floor(1000 + Math.random() * 9000);
+  const loginId = `${prefix}_${dept}_${randNum}`;
+
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789@#';
+  let pass = 'Mu@';
+  for (let i = 0; i < 7; i++) {
+    pass += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return { loginId, password: pass };
+}
+
+export default function ChiefAdminDashboard() {
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('staff');
+  const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+  // Create HOD / Teacher form state (auto-generates Employee ID & Password)
+  const [role, setRole] = useState('teacher');
+  const [departmentCode, setDepartmentCode] = useState('CSE');
+  const [loginId, setLoginId] = useState(() => generateStaffCredentials('teacher', 'CSE').loginId);
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState(() => generateStaffCredentials('teacher', 'CSE').password);
+  const [showPassword, setShowPassword] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [createdCreds, setCreatedCreds] = useState(null);
+
+  // Student search & Excel import state
+  const [studentQuery, setStudentQuery] = useState('');
+  const [studentDept, setStudentDept] = useState('');
+  const [students, setStudents] = useState([]);
+  const [searchingStudents, setSearchingStudents] = useState(false);
+
+  const [excelFile, setExcelFile] = useState(null);
+  const [excelTargetDept, setExcelTargetDept] = useState('');
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [importSummary, setImportSummary] = useState(null);
+
+  // Departments & HOD assignment state
+  const [deptCodeInput, setDeptCodeInput] = useState('');
+  const [deptNameInput, setDeptNameInput] = useState('');
+  const [deptDescInput, setDeptDescInput] = useState('');
+  const [creatingDept, setCreatingDept] = useState(false);
+
+  // Edit / Delete Departments tab state
+  const [editingDept, setEditingDept] = useState(null); // null | { code, name, description }
+  const [savingDept, setSavingDept] = useState(false);
+  const [deletingDeptCode, setDeletingDeptCode] = useState('');
+
+  // Timed Notices state
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeMsg, setNoticeMsg] = useState('');
+  const [noticeAudience, setNoticeAudience] = useState('both');
+  const [noticeHours, setNoticeHours] = useState('24');
+  const [publishingNotice, setPublishingNotice] = useState(false);
+
+  // Student edit/add modal
+  const [studentModal, setStudentModal] = useState(null); // null | { mode: 'create' | 'edit', data: {...} }
+  const [savingStudent, setSavingStudent] = useState(false);
+
+  // Password reset modal
+  const [resetTarget, setResetTarget] = useState(null);
+  const [newPassword, setNewPassword] = useState('');
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest('/chief-admin/overview');
+      setOverview(res);
+      if (res.departments?.length) {
+        setDepartmentCode((prev) => prev || res.departments[0].code);
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err.message || 'Failed to load Chief Admin dashboard.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const regenerateCreds = (nextRole = role, nextDept = departmentCode) => {
+    const creds = generateStaffCredentials(nextRole, nextDept);
+    setLoginId(creds.loginId);
+    setPassword(creds.password);
+  };
+
+  const handleCreateStaff = async (e) => {
+    e.preventDefault();
+    setFeedback({ type: '', text: '' });
+    setCreatedCreds(null);
+    setCreating(true);
+    try {
+      const submittedLoginId = loginId.trim().toUpperCase();
+      const submittedPassword = password;
+      const res = await apiRequest('/chief-admin/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          loginId: submittedLoginId,
+          displayName: displayName.trim(),
+          role,
+          departmentCode,
+          password: submittedPassword,
+        }),
+      });
+      setCreatedCreds({
+        displayName: res.staff.displayName,
+        role: res.staff.role,
+        departmentCode: res.staff.departmentCode,
+        loginId: res.staff.loginId,
+        password: submittedPassword,
+      });
+      setFeedback({
+        type: 'success',
+        text: `Created ${res.staff.role.toUpperCase()} account "${res.staff.loginId}" for ${res.staff.departmentCode}.`,
+      });
+      setDisplayName('');
+      regenerateCreds(role, departmentCode);
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleToggleStatus = async (staff) => {
+    setFeedback({ type: '', text: '' });
+    const nextStatus = staff.status === 'active' ? 'inactive' : 'active';
+    try {
+      await apiRequest(`/chief-admin/staff/${staff.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      setFeedback({
+        type: 'success',
+        text: `Updated ${staff.loginId} status to ${nextStatus}.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setFeedback({ type: '', text: '' });
+    try {
+      await apiRequest(`/chief-admin/staff/${resetTarget.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword }),
+      });
+      setFeedback({
+        type: 'success',
+        text: `Password updated for ${resetTarget.loginId}.`,
+      });
+      setResetTarget(null);
+      setNewPassword('');
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleDeleteStaff = async (staff) => {
+    const confirmed = window.confirm(
+      `Permanently delete ${staff.role.toUpperCase()} "${staff.displayName}" (${staff.loginId})? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setFeedback({ type: '', text: '' });
+    try {
+      await apiRequest(`/chief-admin/staff/${staff.id}`, {
+        method: 'DELETE',
+      });
+      setFeedback({
+        type: 'success',
+        text: `Deleted staff account ${staff.loginId}.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleSearchStudents = useCallback(
+    async (e) => {
+      if (e) e.preventDefault();
+      setSearchingStudents(true);
+      try {
+        const params = new URLSearchParams();
+        if (studentQuery.trim()) params.set('q', studentQuery.trim());
+        if (studentDept) params.set('department', studentDept);
+        params.set('limit', '40');
+        const res = await apiRequest(
+          `/chief-admin/students?${params.toString()}`
+        );
+        setStudents(res.students || []);
+      } catch (err) {
+        setFeedback({ type: 'error', text: err.message });
+      } finally {
+        setSearchingStudents(false);
+      }
+    },
+    [studentQuery, studentDept]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'students' && students.length === 0) {
+      handleSearchStudents();
+    }
+  }, [activeTab, students.length, handleSearchStudents]);
+
+  const handleExcelImport = async (e) => {
+    e.preventDefault();
+    if (!excelFile) return;
+    setFeedback({ type: '', text: '' });
+    setImportSummary(null);
+    setImportingExcel(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', excelFile);
+      if (excelTargetDept) {
+        formData.append('targetDepartment', excelTargetDept);
+      }
+
+      const response = await fetch('/api/chief-admin/students/import', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Excel import failed.');
+      }
+
+      setImportSummary(data.summary);
+      setExcelFile(null);
+      setFeedback({
+        type: 'success',
+        text: `Imported ${data.summary.processed} students (${data.summary.insertedCount} new added, ${data.summary.updatedCount} updated with zero duplicates).`,
+      });
+      await Promise.all([loadOverview(), handleSearchStudents()]);
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
+  const handleSaveStudent = async (e) => {
+    e.preventDefault();
+    if (!studentModal) return;
+    setFeedback({ type: '', text: '' });
+    setSavingStudent(true);
+    try {
+      const { mode, data } = studentModal;
+      if (mode === 'create') {
+        await apiRequest('/chief-admin/students', {
+          method: 'POST',
+          body: JSON.stringify(data),
+        });
+        setFeedback({
+          type: 'success',
+          text: `Saved student ${data.murId} (inserted or updated without duplicates).`,
+        });
+      } else {
+        await apiRequest(`/chief-admin/students/${data.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(data),
+        });
+        setFeedback({
+          type: 'success',
+          text: `Updated student ${data.murId}.`,
+        });
+      }
+      setStudentModal(null);
+      await Promise.all([loadOverview(), handleSearchStudents()]);
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSavingStudent(false);
+    }
+  };
+
+  const handleCreateDepartment = async (e) => {
+    e.preventDefault();
+    setFeedback({ type: '', text: '' });
+    setCreatingDept(true);
+    try {
+      const res = await apiRequest('/chief-admin/departments', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: deptCodeInput.trim().toUpperCase(),
+          name: deptNameInput.trim(),
+          description: deptDescInput.trim(),
+        }),
+      });
+      setFeedback({
+        type: 'success',
+        text: `Department "${res.department.name} (${res.department.code})" created.`,
+      });
+      setDeptCodeInput('');
+      setDeptNameInput('');
+      setDeptDescInput('');
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setCreatingDept(false);
+    }
+  };
+
+  const handleAssignHod = async (deptCode, staffId) => {
+    setFeedback({ type: '', text: '' });
+    try {
+      const res = await apiRequest(
+        `/chief-admin/departments/${deptCode}/assign-hod`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ staffId: staffId || null }),
+        }
+      );
+      setFeedback({
+        type: 'success',
+        text: res.removed
+          ? `Removed HOD from ${deptCode}.`
+          : `Assigned ${res.staff.displayName} (${res.staff.loginId}) as the sole HOD of ${deptCode}.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handlePublishNotice = async (e) => {
+    e.preventDefault();
+    setFeedback({ type: '', text: '' });
+    setPublishingNotice(true);
+    try {
+      await apiRequest('/chief-admin/notices', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: noticeTitle,
+          message: noticeMsg,
+          audience: noticeAudience,
+          durationHours: Number(noticeHours),
+        }),
+      });
+      setFeedback({
+        type: 'success',
+        text: 'Timed notice published.',
+      });
+      setNoticeTitle('');
+      setNoticeMsg('');
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setPublishingNotice(false);
+    }
+  };
+
+  const handleDeleteNotice = async (noticeId) => {
+    try {
+      await apiRequest(`/chief-admin/notices/${noticeId}`, { method: 'DELETE' });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleUpdateDepartment = async (e) => {
+    e.preventDefault();
+    if (!editingDept) return;
+    setFeedback({ type: '', text: '' });
+    setSavingDept(true);
+    try {
+      const res = await apiRequest(
+        `/chief-admin/departments/${editingDept.code}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: editingDept.name,
+            description: editingDept.description,
+          }),
+        }
+      );
+      setFeedback({
+        type: 'success',
+        text: `Department "${res.department.code}" updated to "${res.department.name}".`,
+      });
+      setEditingDept(null);
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
+  const handleDeleteDepartment = async (dept) => {
+    if (
+      !window.confirm(
+        `Delete department "${dept.name}" (${dept.code})? This only succeeds if no students, staff, or notes are assigned to it.`
+      )
+    ) {
+      return;
+    }
+    setFeedback({ type: '', text: '' });
+    setDeletingDeptCode(dept.code);
+    try {
+      await apiRequest(`/chief-admin/departments/${dept.code}`, {
+        method: 'DELETE',
+      });
+      setFeedback({
+        type: 'success',
+        text: `Department "${dept.name}" (${dept.code}) deleted.`,
+      });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setDeletingDeptCode('');
+    }
+  };
+
+  if (loading && !overview) {
+    return (
+      <div className="mu-dash-shell">
+        <DashboardHeader subtitle="Chief Admin Control Center" />
+        <div className="mu-spinner-wrap">Loading Chief Admin Dashboard...</div>
+      </div>
+    );
+  }
+
+  const navItems = [
+    { id: 'staff', label: 'HOD & Staff' },
+    { id: 'departments', label: 'Departments & HODs' },
+    { id: 'manage-departments', label: 'Edit / Delete Departments' },
+    { id: 'notices', label: 'Timed Notices' },
+    { id: 'students', label: 'Students & Excel' },
+    { id: 'audit', label: 'Audit Logs' },
+  ];
+
+  return (
+    <div className="mu-dash-shell">
+      <DashboardHeader
+        subtitle="Chief Admin Control Center"
+        navItems={navItems}
+        activeNav={activeTab}
+        onSelectNav={setActiveTab}
+      />
+
+      <main className="mu-dash-container">
+        <section className="mu-hero-banner">
+          <div>
+            <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+              University Chief Administration
+            </span>
+            <h2 className="font-serif">
+              {overview?.profile?.displayName || 'Chief Admin'}
+            </h2>
+            <div className="mu-hero-meta">
+              <span className="mu-hero-chip">
+                <Shield size={14} />
+                Role: Chief Admin
+              </span>
+              <span className="mu-hero-chip">
+                Login ID: {overview?.profile?.loginId}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {feedback.text && (
+          <div
+            className={`mu-alert ${
+              feedback.type === 'error' ? 'mu-alert-error' : 'mu-alert-success'
+            }`}
+          >
+            {feedback.type === 'error' ? (
+              <AlertCircle size={18} />
+            ) : (
+              <CheckCircle2 size={18} />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        <section className="mu-stats-grid">
+          <div className="mu-stat-card">
+            <div className="mu-stat-label">Enrolled Students</div>
+            <div className="mu-stat-value">
+              {overview?.stats?.totalStudents ?? 0}
+            </div>
+          </div>
+          <div className="mu-stat-card">
+            <div className="mu-stat-label">Department HODs</div>
+            <div className="mu-stat-value">{overview?.stats?.totalHods ?? 0}</div>
+          </div>
+          <div className="mu-stat-card">
+            <div className="mu-stat-label">Faculty / Teachers</div>
+            <div className="mu-stat-value">
+              {overview?.stats?.totalTeachers ?? 0}
+            </div>
+          </div>
+          <div className="mu-stat-card">
+            <div className="mu-stat-label">Academic Notes</div>
+            <div className="mu-stat-value">
+              {overview?.stats?.totalNotes ?? 0}
+            </div>
+          </div>
+        </section>
+
+        <div className="mu-tabs">
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'staff' ? 'active' : ''}`}
+            onClick={() => setActiveTab('staff')}
+          >
+            HOD & Staff Management
+          </button>
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'departments' ? 'active' : ''}`}
+            onClick={() => setActiveTab('departments')}
+          >
+            Departments & HODs
+          </button>
+          <button
+            type="button"
+            className={`mu-tab ${
+              activeTab === 'manage-departments' ? 'active' : ''
+            }`}
+            onClick={() => setActiveTab('manage-departments')}
+          >
+            Edit / Delete Departments
+          </button>
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'notices' ? 'active' : ''}`}
+            onClick={() => setActiveTab('notices')}
+          >
+            Timed Notices ({overview?.notices?.length || 0})
+          </button>
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'students' ? 'active' : ''}`}
+            onClick={() => setActiveTab('students')}
+          >
+            Students & Excel Import
+          </button>
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'audit' ? 'active' : ''}`}
+            onClick={() => setActiveTab('audit')}
+          >
+            Audit Logs
+          </button>
+        </div>
+
+        {activeTab === 'staff' && (
+          <div className="mu-grid-2">
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <UserPlus size={18} />
+                  Provision HOD / Teacher Account
+                </h3>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary mu-btn-sm"
+                  onClick={() => regenerateCreds()}
+                >
+                  <RefreshCw size={13} />
+                  New ID & Password
+                </button>
+              </div>
+
+              {createdCreds && (
+                <div className="mu-alert mu-alert-success" style={{ flexDirection: 'column', gap: '0.45rem' }}>
+                  <div style={{ fontWeight: 700 }}>
+                    Shareable Login Credentials ({createdCreds.displayName}):
+                  </div>
+                  <div style={{ fontSize: '0.84rem' }}>
+                    Employee Login ID: <strong>{createdCreds.loginId}</strong>
+                    <br />
+                    Password: <strong>{createdCreds.password}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-secondary mu-btn-sm"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(
+                        `Mewar University Staff Login\nLogin ID: ${createdCreds.loginId}\nPassword: ${createdCreds.password}`
+                      );
+                    }}
+                  >
+                    <Copy size={13} />
+                    Copy Credentials
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleCreateStaff}>
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="ca-role">
+                    Assigned Role
+                  </label>
+                  <select
+                    id="ca-role"
+                    className="mu-select"
+                    value={role}
+                    onChange={(e) => {
+                      const nextRole = e.target.value;
+                      setRole(nextRole);
+                      regenerateCreds(nextRole, departmentCode);
+                    }}
+                  >
+                    <option value="teacher">Teacher / Faculty</option>
+                    <option value="hod">Head of Department (HOD)</option>
+                  </select>
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="ca-dept">
+                    Department
+                  </label>
+                  <select
+                    id="ca-dept"
+                    className="mu-select"
+                    value={departmentCode}
+                    onChange={(e) => {
+                      const nextDept = e.target.value;
+                      setDepartmentCode(nextDept);
+                      regenerateCreds(role, nextDept);
+                    }}
+                    required
+                  >
+                    {(overview?.departments || []).map((d) => (
+                      <option key={d.code} value={d.code}>
+                        {d.name} ({d.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="ca-login-id">
+                    Auto-Generated Employee Login ID
+                  </label>
+                  <input
+                    id="ca-login-id"
+                    type="text"
+                    className="mu-input"
+                    value={loginId}
+                    onChange={(e) => setLoginId(e.target.value.toUpperCase())}
+                    required
+                  />
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="ca-name">
+                    Display Name
+                  </label>
+                  <input
+                    id="ca-name"
+                    type="text"
+                    className="mu-input"
+                    placeholder="Full Name"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="ca-pass">
+                    Initial Password (min 8 chars)
+                  </label>
+                  <div className="mu-input-wrap">
+                    <input
+                      id="ca-pass"
+                      type={showPassword ? 'text' : 'password'}
+                      className="mu-input mu-input-with-icon"
+                      placeholder="Strong initial password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="mu-icon-btn"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label="Toggle password visibility"
+                    >
+                      {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="mu-btn mu-btn-primary mu-btn-full"
+                  disabled={creating}
+                >
+                  {creating ? 'Creating Account...' : 'Create Staff Account'}
+                </button>
+              </form>
+            </section>
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Users size={18} />
+                  Registered Staff Accounts ({overview?.staff?.length || 0})
+                </h3>
+              </div>
+
+              <div className="mu-table-wrap">
+                <table className="mu-table">
+                  <thead>
+                    <tr>
+                      <th>Login ID</th>
+                      <th>Name</th>
+                      <th>Role</th>
+                      <th>Dept</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(overview?.staff || []).map((s) => (
+                      <tr key={s.id}>
+                        <td style={{ fontWeight: 700 }}>{s.loginId}</td>
+                        <td>{s.displayName}</td>
+                        <td>
+                          <span className="mu-badge">{s.role}</span>
+                        </td>
+                        <td>{s.departmentCode || 'ALL'}</td>
+                        <td>
+                          <span
+                            className={`mu-badge ${
+                              s.status === 'active'
+                                ? 'mu-badge-active'
+                                : 'mu-badge-inactive'
+                            }`}
+                          >
+                            {s.status}
+                          </span>
+                        </td>
+                        <td>
+                          {s.role !== 'chief_admin' ? (
+                            <div style={{ display: 'flex', gap: '0.4rem' }}>
+                              <button
+                                type="button"
+                                className="mu-btn mu-btn-secondary mu-btn-sm"
+                                onClick={() => handleToggleStatus(s)}
+                              >
+                                {s.status === 'active'
+                                  ? 'Deactivate'
+                                  : 'Activate'}
+                              </button>
+                              <button
+                                type="button"
+                                className="mu-btn mu-btn-secondary mu-btn-sm"
+                                title="Reset Password"
+                                onClick={() => {
+                                  setResetTarget(s);
+                                  setNewPassword('');
+                                }}
+                              >
+                                <KeyRound size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="mu-btn mu-btn-danger mu-btn-sm"
+                                title="Delete Staff Account"
+                                onClick={() => handleDeleteStaff(s)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          ) : (
+                            <span
+                              style={{
+                                fontSize: '0.78rem',
+                                color: 'var(--text-light)',
+                              }}
+                            >
+                              Protected
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'students' && (
+          <>
+            {/* Excel / CSV Direct Import Card */}
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <FileSpreadsheet size={18} />
+                  Import / Update Students via Excel (.xlsx / .xls / .csv)
+                </h3>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary mu-btn-sm"
+                  onClick={() =>
+                    setStudentModal({
+                      mode: 'create',
+                      data: {
+                        murId: '',
+                        rollNo: '',
+                        fullName: '',
+                        courseBranchSemYear: '',
+                        departmentCode:
+                          overview?.departments?.[0]?.code || 'CSE',
+                        roomNo: '',
+                        status: 'active',
+                      },
+                    })
+                  }
+                >
+                  <UserPlus size={14} />
+                  Add / Update Single Student
+                </button>
+              </div>
+
+              <p
+                style={{
+                  margin: '0 0 1rem',
+                  fontSize: '0.88rem',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                Upload a new enrollment sheet anytime (e.g., next semester or
+                next academic year). Students are matched by{' '}
+                <strong>MUR ID (Enrollment No.)</strong> — existing students are
+                updated in-place (such as Semester 1 → Semester 2) with{' '}
+                <strong>zero duplicates</strong>.
+              </p>
+
+              <form
+                onSubmit={handleExcelImport}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.85rem',
+                  alignItems: 'center',
+                }}
+              >
+                <label
+                  htmlFor="ca-excel-input"
+                  style={{
+                    flex: '1 1 280px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.6rem',
+                    padding: '0.75rem 1rem',
+                    border: '1.5px dashed var(--border-strong)',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface-soft)',
+                    cursor: 'pointer',
+                    fontWeight: 600,
+                    fontSize: '0.88rem',
+                    color: 'var(--magenta-800)',
+                  }}
+                >
+                  <UploadCloud size={19} style={{ flexShrink: 0 }} />
+                  <span>
+                    {excelFile
+                      ? excelFile.name
+                      : 'Select Excel (.xlsx, .xls) or CSV file from computer'}
+                  </span>
+                </label>
+                <input
+                  id="ca-excel-input"
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  style={{ display: 'none' }}
+                  onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
+                />
+
+                <select
+                  className="mu-select"
+                  style={{ width: 210 }}
+                  value={excelTargetDept}
+                  onChange={(e) => setExcelTargetDept(e.target.value)}
+                >
+                  <option value="">Auto-detect Dept from Course</option>
+                  {(overview?.departments || []).map((d) => (
+                    <option key={d.code} value={d.code}>
+                      Import into: {d.code}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="submit"
+                  className="mu-btn mu-btn-primary"
+                  disabled={!excelFile || importingExcel}
+                >
+                  {importingExcel ? 'Importing & Updating...' : 'Upload & Sync Database'}
+                </button>
+              </form>
+
+              {importSummary && (
+                <div
+                  className="mu-alert mu-alert-success"
+                  style={{ marginTop: '1rem', marginBottom: 0 }}
+                >
+                  <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
+                  <span>
+                    <strong>{importSummary.fileName}</strong>: Processed{' '}
+                    {importSummary.processed} unique MUR IDs —{' '}
+                    <strong>{importSummary.insertedCount}</strong> new added,{' '}
+                    <strong>{importSummary.updatedCount}</strong> existing
+                    updated (no duplicates), {importSummary.skippedBlank} blank
+                    rows skipped.
+                  </span>
+                </div>
+              )}
+            </section>
+
+            {/* Student Directory Search + Edit */}
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Search size={18} />
+                  University Student Directory
+                </h3>
+
+                <form
+                  onSubmit={handleSearchStudents}
+                  style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}
+                >
+                  <input
+                    type="search"
+                    className="mu-input"
+                    style={{ width: 230 }}
+                    placeholder="MUR ID, Name, Roll No..."
+                    value={studentQuery}
+                    onChange={(e) => setStudentQuery(e.target.value)}
+                  />
+                  <select
+                    className="mu-select"
+                    style={{ width: 190 }}
+                    value={studentDept}
+                    onChange={(e) => setStudentDept(e.target.value)}
+                  >
+                    <option value="">All Departments</option>
+                    {(overview?.departments || []).map((d) => (
+                      <option key={d.code} value={d.code}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    className="mu-btn mu-btn-primary"
+                    disabled={searchingStudents}
+                  >
+                    Search
+                  </button>
+                </form>
+              </div>
+
+              <div className="mu-table-wrap">
+                <table className="mu-table">
+                  <thead>
+                    <tr>
+                      <th>MUR ID</th>
+                      <th>Roll No.</th>
+                      <th>Student Name</th>
+                      <th>Course / Branch / Sem / Year</th>
+                      <th>Dept</th>
+                      <th>Room</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {students.map((st) => (
+                      <tr key={st.id}>
+                        <td style={{ fontWeight: 700 }}>{st.mur_id}</td>
+                        <td>{st.roll_no || '—'}</td>
+                        <td>{st.full_name}</td>
+                        <td>{st.course_branch_sem_year || '—'}</td>
+                        <td>
+                          <span className="mu-badge">{st.department_code}</span>
+                        </td>
+                        <td>{st.room_no || '—'}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-secondary mu-btn-sm"
+                            onClick={() =>
+                              setStudentModal({
+                                mode: 'edit',
+                                data: {
+                                  id: st.id,
+                                  murId: st.mur_id,
+                                  rollNo: st.roll_no || '',
+                                  fullName: st.full_name || '',
+                                  courseBranchSemYear:
+                                    st.course_branch_sem_year || '',
+                                  departmentCode: st.department_code || 'GEN',
+                                  roomNo: st.room_no || '',
+                                  status: st.status || 'active',
+                                },
+                              })
+                            }
+                          >
+                            <Edit3 size={13} />
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )}
+
+        {activeTab === 'departments' && (
+          <div className="mu-grid-2" style={{ alignItems: 'start' }}>
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Building2 size={18} />
+                  Create New Department
+                </h3>
+              </div>
+
+              <form onSubmit={handleCreateDepartment}>
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="dept-code">
+                    Department Code
+                  </label>
+                  <input
+                    id="dept-code"
+                    type="text"
+                    className="mu-input"
+                    placeholder="e.g. CSE, AI_DS, BIOTECH"
+                    value={deptCodeInput}
+                    onChange={(e) =>
+                      setDeptCodeInput(e.target.value.toUpperCase())
+                    }
+                    required
+                  />
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="dept-name">
+                    Department Name
+                  </label>
+                  <input
+                    id="dept-name"
+                    type="text"
+                    className="mu-input"
+                    placeholder="e.g. Computer Science & Engineering"
+                    value={deptNameInput}
+                    onChange={(e) => setDeptNameInput(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="dept-desc">
+                    Courses / Description (Optional)
+                  </label>
+                  <input
+                    id="dept-desc"
+                    type="text"
+                    className="mu-input"
+                    placeholder="e.g. B.Tech CSE, BCA, MCA"
+                    value={deptDescInput}
+                    onChange={(e) => setDeptDescInput(e.target.value)}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="mu-btn mu-btn-primary mu-btn-full"
+                  disabled={creatingDept}
+                >
+                  {creatingDept ? 'Creating...' : 'Create Department'}
+                </button>
+              </form>
+            </section>
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Users size={18} />
+                  Departments & Assigned HODs ({overview?.departments?.length || 0})
+                </h3>
+              </div>
+
+              <div className="mu-table-wrap">
+                <table className="mu-table">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Department Name</th>
+                      <th>Current HOD</th>
+                      <th>Assign HOD</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(overview?.departments || []).map((dept) => {
+                      const deptHods = (overview?.staff || []).filter(
+                        (s) =>
+                          s.role === 'hod' &&
+                          s.departmentCode === dept.code &&
+                          s.status === 'active'
+                      );
+                      const currentHod = deptHods[0] || null;
+                      const assignableStaff = (overview?.staff || []).filter(
+                        (s) => s.role !== 'chief_admin' && s.status === 'active'
+                      );
+
+                      return (
+                        <tr key={dept.code}>
+                          <td style={{ fontWeight: 700 }}>{dept.code}</td>
+                          <td>{dept.name}</td>
+                          <td>
+                            {currentHod ? (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span className="mu-badge mu-badge-active">
+                                  {currentHod.displayName}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="mu-btn mu-btn-danger"
+                                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+                                  onClick={() => handleAssignHod(dept.code, '')}
+                                  title="Remove HOD from this department"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                style={{
+                                  fontSize: '0.8rem',
+                                  color: 'var(--text-light)',
+                                }}
+                              >
+                                Unassigned
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <select
+                              className="mu-select"
+                              style={{ minWidth: 180, padding: '0.35rem 0.5rem', fontSize: '0.82rem' }}
+                              value={currentHod?.id || ''}
+                              onChange={(e) => handleAssignHod(dept.code, e.target.value)}
+                            >
+                              <option value="">-- No HOD (Unassigned) --</option>
+                              {assignableStaff.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.displayName} ({s.loginId})
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'manage-departments' && (
+          <section className="mu-card">
+            <div className="mu-card-header">
+              <h3 className="mu-card-title">
+                <Building2 size={18} />
+                Edit or Delete Departments ({overview?.departments?.length || 0})
+              </h3>
+            </div>
+            <p className="mu-card-subtitle" style={{ marginBottom: '1rem' }}>
+              Update any department&apos;s display name or description, or delete unused departments.
+            </p>
+
+            <div className="mu-table-wrap">
+              <table className="mu-table">
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Department Name</th>
+                    <th>Courses / Description</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(overview?.departments || []).map((dept) => (
+                    <tr key={dept.code}>
+                      <td style={{ fontWeight: 700 }}>{dept.code}</td>
+                      <td style={{ fontWeight: 600 }}>{dept.name}</td>
+                      <td style={{ color: 'var(--text-light)', fontSize: '0.86rem' }}>
+                        {dept.description || '—'}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-secondary mu-btn-sm"
+                            onClick={() =>
+                              setEditingDept({
+                                code: dept.code,
+                                name: dept.name || '',
+                                description: dept.description || '',
+                              })
+                            }
+                          >
+                            <Edit3 size={14} />
+                            Edit Name
+                          </button>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-danger mu-btn-sm"
+                            disabled={deletingDeptCode === dept.code}
+                            onClick={() => handleDeleteDepartment(dept)}
+                          >
+                            <Trash2 size={14} />
+                            {deletingDeptCode === dept.code ? 'Deleting...' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!overview?.departments || overview.departments.length === 0) && (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-light)' }}>
+                        No departments found.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'notices' && (
+          <div className="mu-grid-2" style={{ alignItems: 'start' }}>
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Megaphone size={18} />
+                  Publish Timed Notice
+                </h3>
+              </div>
+
+              <form onSubmit={handlePublishNotice}>
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="notice-title">
+                    Notice Title
+                  </label>
+                  <input
+                    id="notice-title"
+                    type="text"
+                    className="mu-input"
+                    placeholder="e.g. Mid-Term Examination Schedule"
+                    value={noticeTitle}
+                    onChange={(e) => setNoticeTitle(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="notice-audience">
+                    Target Audience
+                  </label>
+                  <select
+                    id="notice-audience"
+                    className="mu-select"
+                    value={noticeAudience}
+                    onChange={(e) => setNoticeAudience(e.target.value)}
+                  >
+                    <option value="both">
+                      Both Teachers & Students
+                    </option>
+                    <option value="teachers_only">
+                      Teachers / Faculty Only
+                    </option>
+                  </select>
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="notice-duration">
+                    Visible Timer Duration
+                  </label>
+                  <select
+                    id="notice-duration"
+                    className="mu-select"
+                    value={noticeHours}
+                    onChange={(e) => setNoticeHours(e.target.value)}
+                  >
+                    <option value="1">1 Hour</option>
+                    <option value="6">6 Hours</option>
+                    <option value="12">12 Hours</option>
+                    <option value="24">24 Hours (1 Day)</option>
+                    <option value="72">3 Days</option>
+                    <option value="168">7 Days</option>
+                  </select>
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="notice-msg">
+                    Notice Message
+                  </label>
+                  <textarea
+                    id="notice-msg"
+                    rows={3}
+                    className="mu-textarea"
+                    placeholder="Write official university announcement..."
+                    value={noticeMsg}
+                    onChange={(e) => setNoticeMsg(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="mu-btn mu-btn-primary mu-btn-full"
+                  disabled={publishingNotice}
+                >
+                  {publishingNotice ? 'Publishing Notice...' : 'Publish Timed Notice'}
+                </button>
+              </form>
+            </section>
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Clock size={18} />
+                  Published Notices ({overview?.notices?.length || 0})
+                </h3>
+              </div>
+
+              {(overview?.notices || []).length === 0 ? (
+                <div className="mu-alert mu-alert-info">
+                  <span>No notices published yet.</span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  {(overview?.notices || []).map((n) => {
+                    const expired = new Date(n.expires_at).getTime() <= Date.now();
+                    return (
+                      <div key={n.id} className="mu-note-card">
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            gap: '0.5rem',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            <span className="mu-badge">
+                              {n.audience === 'teachers_only'
+                                ? 'Teachers Only'
+                                : 'Teachers & Students'}
+                            </span>
+                            <span
+                              className={`mu-badge ${
+                                expired ? 'mu-badge-inactive' : 'mu-badge-active'
+                              }`}
+                            >
+                              {expired ? 'Expired' : 'Active'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-danger mu-btn-sm"
+                            onClick={() => handleDeleteNotice(n.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                        <h4 style={{ margin: '0.2rem 0', color: 'var(--magenta-800)' }}>
+                          {n.title}
+                        </h4>
+                        <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                          {n.message}
+                        </p>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-light)' }}>
+                          Expires: {new Date(n.expires_at).toLocaleString()}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'audit' && (
+          <section className="mu-card">
+            <div className="mu-card-header">
+              <h3 className="mu-card-title">
+                <Shield size={18} />
+                Recent Security & Account Audit Logs
+              </h3>
+            </div>
+            <div className="mu-table-wrap">
+              <table className="mu-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Actor</th>
+                    <th>Role</th>
+                    <th>Action</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(overview?.auditLogs || []).map((log) => (
+                    <tr key={log.id}>
+                      <td>{new Date(log.created_at).toLocaleString()}</td>
+                      <td style={{ fontWeight: 600 }}>
+                        {log.actor_login_id || 'SYSTEM'}
+                      </td>
+                      <td>
+                        <span className="mu-badge">
+                          {log.actor_role || 'system'}
+                        </span>
+                      </td>
+                      <td>{log.action}</td>
+                      <td
+                        style={{
+                          fontSize: '0.8rem',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {JSON.stringify(log.metadata)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Edit / Add Student Modal */}
+      {studentModal && (
+        <div className="mu-modal-backdrop" role="dialog" aria-modal="true">
+          <div className="mu-modal">
+            <div className="mu-card-header">
+              <h3 className="mu-card-title">
+                {studentModal.mode === 'create'
+                  ? 'Add / Update Student Record'
+                  : `Edit Student — ${studentModal.data.murId}`}
+              </h3>
+              <button
+                type="button"
+                className="mu-btn mu-btn-secondary mu-btn-sm"
+                onClick={() => setStudentModal(null)}
+              >
+                Cancel
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStudent}>
+              <div className="mu-field">
+                <label className="mu-label" htmlFor="st-mur">
+                  MUR ID (Enrollment No.)
+                </label>
+                <input
+                  id="st-mur"
+                  type="text"
+                  className="mu-input"
+                  value={studentModal.data.murId}
+                  disabled={studentModal.mode === 'edit'}
+                  onChange={(e) =>
+                    setStudentModal((m) => ({
+                      ...m,
+                      data: { ...m.data, murId: e.target.value.toUpperCase() },
+                    }))
+                  }
+                  required
+                />
+              </div>
+
+              <div className="mu-field">
+                <label className="mu-label" htmlFor="st-name">
+                  Full Name
+                </label>
+                <input
+                  id="st-name"
+                  type="text"
+                  className="mu-input"
+                  value={studentModal.data.fullName}
+                  onChange={(e) =>
+                    setStudentModal((m) => ({
+                      ...m,
+                      data: { ...m.data, fullName: e.target.value },
+                    }))
+                  }
+                  required
+                />
+              </div>
+
+              <div className="mu-field">
+                <label className="mu-label" htmlFor="st-course">
+                  Course-Branch-Sem-Year
+                </label>
+                <input
+                  id="st-course"
+                  type="text"
+                  className="mu-input"
+                  placeholder="e.g. BCA--2 SEM-1 YEAR"
+                  value={studentModal.data.courseBranchSemYear}
+                  onChange={(e) =>
+                    setStudentModal((m) => ({
+                      ...m,
+                      data: {
+                        ...m.data,
+                        courseBranchSemYear: e.target.value.toUpperCase(),
+                      },
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="mu-grid-2" style={{ gap: '0.75rem' }}>
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="st-dept">
+                    Department
+                  </label>
+                  <select
+                    id="st-dept"
+                    className="mu-select"
+                    value={studentModal.data.departmentCode}
+                    onChange={(e) =>
+                      setStudentModal((m) => ({
+                        ...m,
+                        data: { ...m.data, departmentCode: e.target.value },
+                      }))
+                    }
+                  >
+                    {(overview?.departments || []).map((d) => (
+                      <option key={d.code} value={d.code}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="st-room">
+                    Room No.
+                  </label>
+                  <input
+                    id="st-room"
+                    type="text"
+                    className="mu-input"
+                    value={studentModal.data.roomNo}
+                    onChange={(e) =>
+                      setStudentModal((m) => ({
+                        ...m,
+                        data: { ...m.data, roomNo: e.target.value },
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="mu-grid-2" style={{ gap: '0.75rem' }}>
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="st-roll">
+                    Roll No. (Admin Only)
+                  </label>
+                  <input
+                    id="st-roll"
+                    type="text"
+                    className="mu-input"
+                    value={studentModal.data.rollNo}
+                    onChange={(e) =>
+                      setStudentModal((m) => ({
+                        ...m,
+                        data: { ...m.data, rollNo: e.target.value },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="mu-field">
+                  <label className="mu-label" htmlFor="st-status">
+                    Status
+                  </label>
+                  <select
+                    id="st-status"
+                    className="mu-select"
+                    value={studentModal.data.status}
+                    onChange={(e) =>
+                      setStudentModal((m) => ({
+                        ...m,
+                        data: { ...m.data, status: e.target.value },
+                      }))
+                    }
+                  >
+                    <option value="active">active</option>
+                    <option value="inactive">inactive</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="mu-btn mu-btn-primary mu-btn-full"
+                disabled={savingStudent}
+              >
+                {savingStudent ? 'Saving...' : 'Save Student Record'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingDept && (
+        <div className="mu-modal-backdrop" role="dialog" aria-modal="true">
+          <div className="mu-modal">
+            <div className="mu-card-header">
+              <h3 className="mu-card-title">
+                <Edit3 size={18} />
+                Edit Department — {editingDept.code}
+              </h3>
+              <button
+                type="button"
+                className="mu-btn mu-btn-secondary mu-btn-sm"
+                onClick={() => setEditingDept(null)}
+              >
+                Cancel
+              </button>
+            </div>
+            <form onSubmit={handleUpdateDepartment}>
+              <div className="mu-field">
+                <label className="mu-label" htmlFor="edit-dept-name">
+                  Department Name
+                </label>
+                <input
+                  id="edit-dept-name"
+                  type="text"
+                  className="mu-input"
+                  value={editingDept.name}
+                  onChange={(e) =>
+                    setEditingDept((prev) => ({ ...prev, name: e.target.value }))
+                  }
+                  required
+                />
+              </div>
+              <div className="mu-field">
+                <label className="mu-label" htmlFor="edit-dept-desc">
+                  Courses / Description (Optional)
+                </label>
+                <input
+                  id="edit-dept-desc"
+                  type="text"
+                  className="mu-input"
+                  value={editingDept.description}
+                  onChange={(e) =>
+                    setEditingDept((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  placeholder="e.g. B.Tech CSE, BCA, MCA"
+                />
+              </div>
+              <button
+                type="submit"
+                className="mu-btn mu-btn-primary mu-btn-full"
+                disabled={savingDept}
+              >
+                {savingDept ? 'Saving...' : 'Save Department'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {resetTarget && (
+        <div className="mu-modal-backdrop" role="dialog" aria-modal="true">
+          <div className="mu-modal">
+            <div className="mu-card-header">
+              <h3 className="mu-card-title">
+                Reset Password — {resetTarget.loginId}
+              </h3>
+              <button
+                type="button"
+                className="mu-btn mu-btn-secondary mu-btn-sm"
+                onClick={() => setResetTarget(null)}
+              >
+                Cancel
+              </button>
+            </div>
+            <form onSubmit={handleResetPassword}>
+              <div className="mu-field">
+                <label className="mu-label" htmlFor="reset-pass-input">
+                  New Password (min 8 characters)
+                </label>
+                <input
+                  id="reset-pass-input"
+                  type="password"
+                  className="mu-input"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <button type="submit" className="mu-btn mu-btn-primary mu-btn-full">
+                Update Password
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
