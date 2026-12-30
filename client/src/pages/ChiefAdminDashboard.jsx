@@ -22,6 +22,67 @@ import {
 import DashboardHeader from '../components/DashboardHeader.jsx';
 import { apiRequest } from '../services/api.js';
 
+const UNIVERSITY_FACULTIES = [
+  {
+    faculty: 'Faculty of Management and Commerce',
+    codes: ['COMM', 'MGMT'],
+  },
+  {
+    faculty: 'Faculty of Computer Science and System Studies',
+    codes: ['CA'],
+  },
+  {
+    faculty: 'Faculty of Legal Studies',
+    codes: ['LAW'],
+  },
+  {
+    faculty: 'Faculty of Education & Psychology',
+    codes: ['EDU', 'PSY', 'PHYSED'],
+  },
+  {
+    faculty: 'Faculty of Engineering and Technology',
+    codes: ['CHEM', 'CIVIL', 'CSE', 'ECE', 'EE', 'MECH', 'MINING'],
+  },
+  {
+    faculty: 'Faculty of Science & Technology',
+    codes: ['CHEM_SCI', 'LIFE_SCI', 'MATHS', 'PHYSICS', 'SCI'],
+  },
+  {
+    faculty: 'Faculty of Humanities, Social Science & Fine Arts',
+    codes: ['ECON', 'GEOG', 'HIST', 'HUM', 'POLSCI', 'SOC'],
+  },
+  {
+    faculty: 'Faculty of Agriculture & Veterinary Sciences',
+    codes: ['AGRI'],
+  },
+  {
+    faculty: 'Faculty of Paramedical and Health Science',
+    codes: ['PARAMED', 'PHYSIO'],
+  },
+  {
+    faculty: 'Faculty of Pharmaceutical Sciences',
+    codes: ['PHARM'],
+  },
+  {
+    faculty: 'Faculty of Alternative Therapy',
+    codes: ['ASTRO', 'YOGA'],
+  },
+];
+
+function formatProgrammesList(description) {
+  const raw = String(description || '').trim();
+  if (!raw) return [];
+  // Split programmes cleanly on '), ' or ', ' when followed by degree/program prefix
+  return raw
+    .split(/\),\s*/)
+    .map((part, idx, arr) => {
+      const trimmed = part.trim();
+      if (!trimmed) return '';
+      return idx < arr.length - 1 ? `${trimmed})` : trimmed;
+    })
+    .filter(Boolean);
+}
+
 function generateStaffCredentials(role, deptCode) {
   const prefix = role === 'hod' ? 'MU_HOD' : 'MU_TCH';
   const dept = (deptCode || 'GEN').replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -1065,159 +1126,354 @@ export default function ChiefAdminDashboard() {
           </>
         )}
 
-        {activeTab === 'departments' && (
-          <div className="mu-grid-2" style={{ alignItems: 'start' }}>
-            <section className="mu-card">
-              <div className="mu-card-header">
-                <h3 className="mu-card-title">
-                  <Building2 size={18} />
-                  Create New Department
-                </h3>
-              </div>
+        {activeTab === 'departments' && (() => {
+          const allDepts = overview?.departments || [];
+          const deptByCode = new Map(allDepts.map((d) => [d.code, d]));
+          const assignedCodes = new Set(
+            UNIVERSITY_FACULTIES.flatMap((f) => f.codes)
+          );
+          const extraDepts = allDepts.filter((d) => !assignedCodes.has(d.code));
+          const assignableStaff = (overview?.staff || []).filter(
+            (s) => s.role !== 'chief_admin' && s.status === 'active'
+          );
 
-              <form onSubmit={handleCreateDepartment}>
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="dept-code">
-                    Department Code
-                  </label>
-                  <input
-                    id="dept-code"
-                    type="text"
-                    className="mu-input"
-                    placeholder="e.g. CSE, AI_DS, BIOTECH"
-                    value={deptCodeInput}
-                    onChange={(e) =>
-                      setDeptCodeInput(e.target.value.toUpperCase())
-                    }
-                    required
-                  />
+          const renderDeptBox = (dept) => {
+            const deptHods = (overview?.staff || []).filter(
+              (s) =>
+                s.role === 'hod' &&
+                s.departmentCode === dept.code &&
+                s.status === 'active'
+            );
+            const currentHod = deptHods[0] || null;
+            const programmes = formatProgrammesList(dept.description);
+
+            return (
+              <div
+                key={dept.code}
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 'var(--radius-sm)',
+                  background: '#ffffff',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  overflow: 'hidden',
+                }}
+              >
+                <div>
+                  <div
+                    style={{
+                      padding: '0.65rem 0.85rem',
+                      background: 'var(--surface-soft)',
+                      borderBottom: '1px solid var(--border)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.5rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        fontSize: '0.92rem',
+                        color: 'var(--magenta-800)',
+                      }}
+                    >
+                      {dept.name}
+                    </span>
+                    <span className="mu-badge" style={{ fontSize: '0.72rem' }}>
+                      {dept.code}
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: '0.75rem 0.85rem',
+                      fontSize: '0.82rem',
+                      color: 'var(--text-main)',
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    {programmes.length > 0 ? (
+                      <ul
+                        style={{
+                          margin: 0,
+                          paddingLeft: '1rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.2rem',
+                        }}
+                      >
+                        {programmes.map((prog, idx) => (
+                          <li key={idx}>{prog}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span style={{ color: 'var(--text-light)' }}>
+                        No programmes listed.
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="dept-name">
-                    Department Name
-                  </label>
-                  <input
-                    id="dept-name"
-                    type="text"
-                    className="mu-input"
-                    placeholder="e.g. Computer Science & Engineering"
-                    value={deptNameInput}
-                    onChange={(e) => setDeptNameInput(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="dept-desc">
-                    Courses / Description (Optional)
-                  </label>
-                  <input
-                    id="dept-desc"
-                    type="text"
-                    className="mu-input"
-                    placeholder="e.g. B.Tech CSE, BCA, MCA"
-                    value={deptDescInput}
-                    onChange={(e) => setDeptDescInput(e.target.value)}
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="mu-btn mu-btn-primary mu-btn-full"
-                  disabled={creatingDept}
+                <div
+                  style={{
+                    padding: '0.65rem 0.85rem',
+                    borderTop: '1px solid var(--surface-soft)',
+                    background: '#fcf9fb',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.45rem',
+                  }}
                 >
-                  {creatingDept ? 'Creating...' : 'Create Department'}
-                </button>
-              </form>
-            </section>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.4rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                        color: 'var(--text-muted)',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      Department HOD
+                    </span>
+                    {currentHod ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span className="mu-badge mu-badge-active" style={{ fontSize: '0.72rem' }}>
+                          {currentHod.displayName}
+                        </span>
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-danger"
+                          style={{ padding: '0.15rem 0.45rem', fontSize: '0.7rem' }}
+                          onClick={() => handleAssignHod(dept.code, '')}
+                          title="Remove HOD from this department"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ) : (
+                      <span style={{ fontSize: '0.76rem', color: 'var(--text-light)' }}>
+                        Unassigned
+                      </span>
+                    )}
+                  </div>
 
-            <section className="mu-card">
-              <div className="mu-card-header">
-                <h3 className="mu-card-title">
-                  <Users size={18} />
-                  Departments & Assigned HODs ({overview?.departments?.length || 0})
-                </h3>
+                  <select
+                    className="mu-select"
+                    style={{ width: '100%', padding: '0.38rem 0.55rem', fontSize: '0.8rem' }}
+                    value={currentHod?.id || ''}
+                    onChange={(e) => handleAssignHod(dept.code, e.target.value)}
+                    aria-label={`Assign HOD for ${dept.name}`}
+                  >
+                    <option value="">-- Assign HOD (Unassigned) --</option>
+                    {assignableStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.displayName} ({s.loginId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+            );
+          };
 
-              <div className="mu-table-wrap">
-                <table className="mu-table">
-                  <thead>
-                    <tr>
-                      <th>Code</th>
-                      <th>Department Name</th>
-                      <th>Current HOD</th>
-                      <th>Assign HOD</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(overview?.departments || []).map((dept) => {
-                      const deptHods = (overview?.staff || []).filter(
-                        (s) =>
-                          s.role === 'hod' &&
-                          s.departmentCode === dept.code &&
-                          s.status === 'active'
-                      );
-                      const currentHod = deptHods[0] || null;
-                      const assignableStaff = (overview?.staff || []).filter(
-                        (s) => s.role !== 'chief_admin' && s.status === 'active'
-                      );
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+              <section className="mu-card">
+                <div className="mu-card-header" style={{ marginBottom: '0.5rem' }}>
+                  <div>
+                    <h3 className="mu-card-title font-serif" style={{ fontSize: '1.35rem' }}>
+                      <Building2 size={20} />
+                      Faculty, Departments and Programmes ({allDepts.length})
+                    </h3>
+                    <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                      Official Mewar University structure grouped by Faculty, Department, Programmes &amp; Assigned HODs.
+                    </p>
+                  </div>
+                </div>
 
-                      return (
-                        <tr key={dept.code}>
-                          <td style={{ fontWeight: 700 }}>{dept.code}</td>
-                          <td>{dept.name}</td>
-                          <td>
-                            {currentHod ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <span className="mu-badge mu-badge-active">
-                                  {currentHod.displayName}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="mu-btn mu-btn-danger"
-                                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
-                                  onClick={() => handleAssignHod(dept.code, '')}
-                                  title="Remove HOD from this department"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            ) : (
-                              <span
-                                style={{
-                                  fontSize: '0.8rem',
-                                  color: 'var(--text-light)',
-                                }}
-                              >
-                                Unassigned
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            <select
-                              className="mu-select"
-                              style={{ minWidth: 180, padding: '0.35rem 0.5rem', fontSize: '0.82rem' }}
-                              value={currentHod?.id || ''}
-                              onChange={(e) => handleAssignHod(dept.code, e.target.value)}
-                            >
-                              <option value="">-- No HOD (Unassigned) --</option>
-                              {assignableStaff.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.displayName} ({s.loginId})
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-        )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem', marginTop: '1rem' }}>
+                  {UNIVERSITY_FACULTIES.map((group) => {
+                    const groupDepts = group.codes
+                      .map((code) => deptByCode.get(code))
+                      .filter(Boolean);
+                    if (groupDepts.length === 0) return null;
+
+                    return (
+                      <div
+                        key={group.faculty}
+                        style={{
+                          border: '1.5px solid var(--border-strong)',
+                          borderRadius: 'var(--radius-md)',
+                          overflow: 'hidden',
+                          background: 'var(--surface)',
+                          boxShadow: 'var(--shadow-sm)',
+                        }}
+                      >
+                        <div
+                          style={{
+                            padding: '0.75rem 1.05rem',
+                            background: 'linear-gradient(90deg, var(--magenta-800), var(--magenta-600))',
+                            color: '#ffffff',
+                            fontWeight: 700,
+                            fontSize: '0.98rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '0.5rem',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span>{group.faculty}</span>
+                          <span
+                            style={{
+                              fontSize: '0.74rem',
+                              fontWeight: 600,
+                              background: 'rgba(255,255,255,0.18)',
+                              padding: '0.18rem 0.55rem',
+                              borderRadius: '999px',
+                            }}
+                          >
+                            {groupDepts.length}{' '}
+                            {groupDepts.length === 1 ? 'Department' : 'Departments'}
+                          </span>
+                        </div>
+
+                        <div
+                          style={{
+                            padding: '0.9rem',
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
+                            gap: '0.85rem',
+                          }}
+                        >
+                          {groupDepts.map(renderDeptBox)}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {extraDepts.length > 0 && (
+                    <div
+                      style={{
+                        border: '1.5px solid var(--border)',
+                        borderRadius: 'var(--radius-md)',
+                        overflow: 'hidden',
+                        background: 'var(--surface)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          padding: '0.75rem 1.05rem',
+                          background: 'var(--surface-tint)',
+                          color: 'var(--magenta-800)',
+                          fontWeight: 700,
+                          fontSize: '0.95rem',
+                          borderBottom: '1px solid var(--border)',
+                        }}
+                      >
+                        University-Wide &amp; Custom Departments
+                      </div>
+                      <div
+                        style={{
+                          padding: '0.9rem',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
+                          gap: '0.85rem',
+                        }}
+                      >
+                        {extraDepts.map(renderDeptBox)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <section className="mu-card">
+                <div className="mu-card-header">
+                  <h3 className="mu-card-title">
+                    <Building2 size={18} />
+                    Create New Department
+                  </h3>
+                </div>
+
+                <form
+                  onSubmit={handleCreateDepartment}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                    gap: '0.85rem',
+                    alignItems: 'end',
+                  }}
+                >
+                  <div className="mu-field" style={{ marginBottom: 0 }}>
+                    <label className="mu-label" htmlFor="dept-code">
+                      Department Code
+                    </label>
+                    <input
+                      id="dept-code"
+                      type="text"
+                      className="mu-input"
+                      placeholder="e.g. AI_DS, BIOTECH"
+                      value={deptCodeInput}
+                      onChange={(e) =>
+                        setDeptCodeInput(e.target.value.toUpperCase())
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div className="mu-field" style={{ marginBottom: 0 }}>
+                    <label className="mu-label" htmlFor="dept-name">
+                      Department Name
+                    </label>
+                    <input
+                      id="dept-name"
+                      type="text"
+                      className="mu-input"
+                      placeholder="e.g. Dept. of Biotechnology"
+                      value={deptNameInput}
+                      onChange={(e) => setDeptNameInput(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  <div className="mu-field" style={{ marginBottom: 0 }}>
+                    <label className="mu-label" htmlFor="dept-desc">
+                      Programmes / Description (Optional)
+                    </label>
+                    <input
+                      id="dept-desc"
+                      type="text"
+                      className="mu-input"
+                      placeholder="e.g. B.Sc. (Bio-Tech) (3 yrs.), M.Sc. (2 yrs.)"
+                      value={deptDescInput}
+                      onChange={(e) => setDeptDescInput(e.target.value)}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="mu-btn mu-btn-primary"
+                    disabled={creatingDept}
+                  >
+                    {creatingDept ? 'Creating...' : 'Create Department'}
+                  </button>
+                </form>
+              </section>
+            </div>
+          );
+        })()}
 
         {activeTab === 'manage-departments' && (
           <section className="mu-card">

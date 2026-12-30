@@ -5,7 +5,9 @@
   "type": "module",
   "description": "Mewar University Notes Portal — Monorepo root for Vercel deployment",
   "scripts": {
-    "build": "cd client && npm install && npm run build"
+    "dev": "npm run build && node server/src/index.js",
+    "build": "cd client && npm install --include=dev && npm run build",
+    "start": "node server/src/index.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",

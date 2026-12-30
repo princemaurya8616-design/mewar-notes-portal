@@ -1,36 +1,91 @@
 import { createClient } from '@supabase/supabase-js';
-import { env } from './env.js';
+import { env, isSupabaseConfigured } from './env.js';
+import { createMockSupabaseClient } from './mockSupabase.js';
+
+let useMock = !isSupabaseConfigured;
+let mockClientInstance = null;
+
+function getMockClient() {
+  if (!mockClientInstance) {
+    mockClientInstance = createMockSupabaseClient();
+  }
+  return mockClientInstance;
+}
+
+let realAdmin = null;
+let realAnon = null;
+
+if (isSupabaseConfigured) {
+  realAdmin = createClient(env.supabaseUrl, env.supabaseServiceRoleKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+  realAnon = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+
+  // Probe connectivity with a short timeout; fall back to seeded in-memory DB if unreachable
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const probe = await realAdmin
+      .from('system_bootstrap_state')
+      .select('id')
+      .limit(1)
+      .abortSignal(controller.signal);
+    clearTimeout(timer);
+
+    if (probe.error) {
+      const msg = String(probe.error.message || '');
+      if (
+        msg.includes('fetch failed') ||
+        msg.includes('AbortError') ||
+        msg.includes('ENOTFOUND') ||
+        msg.includes('ECONNREFUSED') ||
+        probe.error.code === 'PGRST205'
+      ) {
+        console.warn(
+          `[AI Studio] Supabase unavailable (${msg || probe.error.code}) — using seeded in-memory database.`
+        );
+        useMock = true;
+      }
+    }
+  } catch (err) {
+    console.warn(
+      `[AI Studio] Supabase probe failed (${err?.message || err}) — using seeded in-memory database.`
+    );
+    useMock = true;
+  }
+}
+
+export function isUsingMockDatabase() {
+  return useMock;
+}
 
 /**
  * Service-role client for trusted server-side operations (bootstrap, student lookup,
  * loginId -> auth_email resolution, admin user provisioning). Never expose to frontend.
  */
-export const supabaseAdmin = createClient(
-  env.supabaseUrl,
-  env.supabaseServiceRoleKey,
-  {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  }
-);
+export const supabaseAdmin = useMock ? getMockClient() : realAdmin;
 
 /**
  * Anon-key client for Supabase Auth signInWithPassword and refreshSession calls.
  */
-export const supabaseAnon = createClient(env.supabaseUrl, env.supabaseAnonKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false,
-  },
-});
+export const supabaseAnon = useMock ? getMockClient() : realAnon;
 
 /**
  * User-scoped Supabase client carrying the authenticated staff member's JWT.
  * Ensures PostgreSQL Row-Level Security (RLS) policies execute under auth.uid().
  */
 export function createUserSupabaseClient(accessToken) {
+  if (useMock) {
+    return getMockClient();
+  }
   return createClient(env.supabaseUrl, env.supabaseAnonKey, {
     global: {
       headers: {

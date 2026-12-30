@@ -6,6 +6,7 @@ import {
 } from '../middleware/auth.js';
 import {
   doesNoteMatchStudent,
+  getFacultyNameByDepartmentCode,
   parseStudentCourseInfo,
 } from '../utils/courseParser.js';
 
@@ -112,12 +113,19 @@ router.get('/dashboard', async (req, res) => {
         notes: entry.notes,
       }));
 
+    const resolvedDept = department || {
+      code: student.department_code || 'GEN',
+      name: 'General Academic Studies',
+    };
+
     return res.json({
       student: sanitizeStudentProfile(student),
       courseInfo,
-      department: department || {
-        code: student.department_code || 'GEN',
-        name: 'General Academic Studies',
+      department: {
+        ...resolvedDept,
+        facultyName: getFacultyNameByDepartmentCode(
+          resolvedDept.code || student.department_code
+        ),
       },
       notes: matchedNotes,
       subjects,

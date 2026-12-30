@@ -3,111 +3,45 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateEnv } from '../config/env.js';
 import { supabaseAdmin } from '../config/supabase.js';
+import { deriveDepartmentCode } from '../utils/courseParser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
 
 const DEPARTMENTS = [
-  { code: 'CSE', name: 'Computer Science & Information Technology', description: 'B.Tech CSE/AI&ML/AI&DS/IT, BCA, MCA, B.Sc/M.Sc CS & IT, Diploma CSE' },
-  { code: 'PHARM', name: 'Faculty of Pharmaceutical Sciences', description: 'B.Pharmacy & M.Pharmacy (Pharmaceutics, Quality Assurance)' },
-  { code: 'MGMT', name: 'Faculty of Management & Commerce', description: 'BBA, MBA, BBA-MBA, B.Com, M.Com, BHM, BHMCT' },
-  { code: 'LAW', name: 'Faculty of Legal Studies', description: 'BA-LLB, BBA-LLB, LLB, LLM' },
-  { code: 'AGRI', name: 'Faculty of Agriculture & Veterinary Sciences', description: 'B.Sc Agriculture, Horticulture, Forestry, M.Sc Agronomy & Soil Science' },
-  { code: 'CIVIL', name: 'Civil Engineering', description: 'B.Tech, M.Tech & Diploma in Civil, Structural & Transportation Engineering' },
-  { code: 'EE', name: 'Electrical & Electronics Engineering', description: 'B.Tech, M.Tech & Diploma in Electrical, ECE, EEE & VLSI' },
-  { code: 'MECH', name: 'Mechanical Engineering', description: 'B.Tech, M.Tech & Diploma in Mechanical, Thermal & Manufacturing' },
-  { code: 'MINING', name: 'Mining Engineering', description: 'B.Tech, M.Tech & Diploma in Mining Engineering' },
-  { code: 'CHEM', name: 'Chemical & Petrochemical Engineering', description: 'B.Tech, M.Tech & Diploma in Chemical, Polymer & Cement Engineering' },
-  { code: 'ENG', name: 'General Engineering & Sciences', description: 'Common Engineering & Applied Foundations' },
-  { code: 'SCI', name: 'Faculty of Basic & Applied Sciences', description: 'B.Sc & M.Sc Physics, Chemistry, Biotechnology, Microbiology, Zoology, Botany' },
-  { code: 'NURS', name: 'Faculty of Nursing & Allied Health', description: 'B.Sc Nursing & Allied Health Sciences' },
-  { code: 'ARTS', name: 'Faculty of Humanities, Social Sciences & Media', description: 'BA, MA, BJMC & Yoga Studies' },
-  { code: 'FINEARTS', name: 'Faculty of Performing & Visual Arts', description: 'BPA, BVA, MPA & MVA' },
-  { code: 'PHYSED', name: 'Physical Education & Sports', description: 'B.P.Ed & B.P.E.S' },
+  { code: 'COMM', name: 'Dept. of Commerce', description: 'B. Com (3 yrs.), M.Com (2 yrs.), Ph.D. (Commerce)' },
+  { code: 'MGMT', name: 'Dept. of Management', description: 'BBA (3 yrs.), BBA-MBA (4 yrs.), MBA (2 yrs.), Ph.D. (Management)' },
+  { code: 'CA', name: 'Dept. of Computer Application', description: 'BCA (3 yrs.), BCA-MCA (5 yrs.), MCA (2 yrs.), PGDCA (1 yrs.), Ph.D. (CSSS)' },
+  { code: 'LAW', name: 'Dept. of Law', description: 'BA-LLB (5 yrs.), BBA-LLB (5 yrs.), LLB (3 yrs.), LLM (2 yrs.), Ph.D. (Law)' },
+  { code: 'EDU', name: 'Dept. of Education', description: 'D.El.Ed. (2 yrs.), B.Ed. (2 yrs.), MA (Education) (2 yrs.), Ph.D. (Education)' },
+  { code: 'PSY', name: 'Dept. of Psychology', description: 'MA (Psychology) (2 yrs.), Ph.D. (Psychology)' },
+  { code: 'PHYSED', name: 'Dept. of Physical Education', description: 'B.P.Ed. (2 yrs.), BPES (3 yrs.), MPES (2 yrs.), Ph.D. (Physical Education)' },
+  { code: 'CHEM', name: 'Dept. of Chemical Engineering', description: 'B.Tech. (Chemical Eng.) (4 yrs.), B.Tech. (Petrochemical) (4 yrs.), M.Tech. (Cement & Ceramics) (2 yrs.), M.Tech. (EVS & Engineering) (2 yrs.), Ph.D. (Chemical)' },
+  { code: 'CIVIL', name: 'Dept. of Civil Engineering', description: 'Diploma (Civil) (3 yrs.), B.Tech. (Civil) (4 yrs.), M.Tech. (CTM) (2 yrs.), M.Tech. (Environmental Engineering) (2 yrs.), M.Tech. (Structural) (2 yrs.), M.Tech. (Transportation) (2 yrs.), Ph.D. (Civil)' },
+  { code: 'CSE', name: 'Dept. of Computer Science and Engineering', description: 'Diploma (CSE) (3 yrs.), B.Tech. (CSE) (4 yrs.), M.Tech. (CSE) (2 yrs.), M.Tech. (Data Science) (2 yrs.), Ph.D. (CSE)' },
+  { code: 'ECE', name: 'Dept. of Electronics and Communication Engineering', description: 'B.Tech. (ECE) (4 yrs.), M.Tech. (Dig. Comm.) (2 yrs.), M.Tech. (VLSI) (2 yrs.), Ph.D. (ECE)' },
+  { code: 'EE', name: 'Dept. of Electrical Engineering', description: 'Diploma (EE) (3 yrs.), B.Tech. (EE) (4 yrs.), B.Tech. (EEE) (4 yrs.), M.Tech. (PED) (2 yrs.), M.Tech. (Power System) (2 yrs.), M.Tech. (Renewable Energy) (2 yrs.), Ph.D. (EE)' },
+  { code: 'MECH', name: 'Dept. of Mechanical Engineering', description: 'Diploma (Mechanical) (3 yrs.), B.Tech. (Mechanical) (4 yrs.), M.Tech. (Manufacturing) (2 yrs.), M.Tech. (Production Engineering) (2 yrs.), M.Tech. (Thermal) (2 yrs.), Ph.D. (Mechanical)' },
+  { code: 'MINING', name: 'Dept. of Mining Engineering', description: 'Diploma (Mining) (3 yrs.), B.Tech. (Mining) (4 yrs.)' },
+  { code: 'CHEM_SCI', name: 'Dept. of Chemistry', description: 'B.Sc. (Chemistry) (3 yrs.), M.Sc. (Industrial Chemistry) (2 yrs.), M.Sc. (Organic Chemistry) (2 yrs.), M.Sc. (Analytical Chemistry) (2 yrs.), Ph.D. (Chemistry)' },
+  { code: 'LIFE_SCI', name: 'Dept. of Life Science', description: 'B.Sc. (BCZ) (3 yrs.), B.Sc. (Bio-Tech) (3 yrs.), B.Sc. (Microbiology) (3 yrs.), M.Sc. (Biochemistry) (2 yrs.), M.Sc. (Bio-Tech) (2 yrs.), M.Sc. (Botany) (2 yrs.), M.Sc. (EVS) (2 yrs.), M.Sc. (Microbiology) (2 yrs.), M.Sc. (Zoology) (2 yrs.), Ph.D. (Biochemistry), Ph.D. (Bio-Tech), Ph.D. (Botany), Ph.D. (EVS), Ph.D. (Microbiology), Ph.D. (Zoology)' },
+  { code: 'MATHS', name: 'Dept. of Maths', description: 'M.Sc. (Maths) (2 yrs.), Ph.D. (Maths)' },
+  { code: 'PHYSICS', name: 'Dept. of Physics', description: 'M.Sc. (Physics) (2 yrs.), Ph.D. (Physics)' },
+  { code: 'SCI', name: 'General Science & Aviation', description: 'B.Sc. (General PCM) (3 yrs.), B.Sc. (Aircraft Maintenance) (4 yrs.)' },
+  { code: 'ECON', name: 'Dept. of Economics', description: 'MA (Economics) (2 yrs.), Ph.D. (Economics)' },
+  { code: 'GEOG', name: 'Dept. of Geography', description: 'MA (Geography) (2 yrs.), Ph.D. (Geography)' },
+  { code: 'HIST', name: 'Dept. of History', description: 'MA (History) (2 yrs.), Ph.D. (History)' },
+  { code: 'HUM', name: 'Dept. of Humanities', description: 'BA (3 yrs.), BPA (4 yrs.), BVA (4 yrs.), MA (English) (2 yrs.), MA (Hindi) (2 yrs.), MPA (2 yrs.), MVA (2 yrs.), Certificate (Dance, Flute, Guitar, Painting, Sculpture, Singing, Vocal Music) (6 Months), Ph.D. (English), Ph.D. (Fine Arts), Ph.D. (Hindi)' },
+  { code: 'POLSCI', name: 'Dept. of Political Science', description: 'MA (Political Science) (2 yrs.), Ph.D. (Political Science)' },
+  { code: 'SOC', name: 'Dept. of Sociology', description: 'MA (Sociology) (2 yrs.), MSW (2 yrs.), Ph.D. (Social Work), Ph.D. (Sociology)' },
+  { code: 'AGRI', name: 'Dept. of Agriculture', description: 'B.Sc. (Agriculture) (4 yrs.), M.Sc. (Agronomy) (2 yrs.), Ph.D. (Agriculture)' },
+  { code: 'PARAMED', name: 'Dept. of Paramedical', description: 'B.Sc. (Cardiac Care) (4 yrs.), BMLT (4 yrs.), BOT (4 yrs.), BRIT (4 yrs.), MRIT (2 yrs.), M.Sc. (MLT) (2 yrs.), Ph.D. (MLT)' },
+  { code: 'PHYSIO', name: 'Dept. of Physiotherapy', description: 'BPT (4.5 yrs.), MPT (2 yrs.), Ph.D. (Physiotherapy)' },
+  { code: 'PHARM', name: 'Dept. of Pharmacy', description: 'D. Pharmacy (2 yrs.), B. Pharmacy (4 yrs.), B. Pharmacy (Practice) (2 yrs.), M. Pharma (Pharmaceutics) (2 yrs.), M. Pharma (Quality Assurance) (2 yrs.), Ph.D. (Pharmacy)' },
+  { code: 'ASTRO', name: 'Dept. of Astrology', description: 'BA (Astrology) (3 yrs.), MA (Astrology) (2 yrs.), MA (Vastu Shastra) (2 yrs.), Certificate (Astrology) (6 Months), Ph.D. (Astrology)' },
+  { code: 'YOGA', name: 'Dept. of Yoga', description: 'BA (Yoga) (3 yrs.), MA (Yoga) (2 yrs.), PGD (Yoga) (1 yrs.), Certificate (Yoga) (6 Months), Ph.D. (Yoga)' },
   { code: 'GEN', name: 'General University Studies', description: 'Cross-disciplinary & Foundation Courses' },
 ];
-
-const STARTER_NOTES = [
-  {
-    id: '11111111-1111-4111-8111-111111111001',
-    title: 'Data Structures & Algorithms — Trees, Graphs & Traversals',
-    subject_name: 'Data Structures & Algorithms',
-    unit_label: 'Unit 3 & 4',
-    course_filter: 'B.TECH',
-    semester: '3 SEM',
-    department_code: 'CSE',
-    summary: 'Complete lecture notes covering Binary Search Trees, AVL rotations, BFS/DFS graph traversals, and Dijkstra shortest path.',
-    content_markdown: '## Trees & Graph Algorithms\n\n- **BST Operations**: Search, Insert, Delete in O(h).\n- **AVL Rotations**: LL, RR, LR, RL balancing rules.\n- **Graph Traversals**: BFS uses a Queue O(V+E), DFS uses Stack/Recursion O(V+E).',
-    uploaded_by_name: 'Department of CSE Academic Desk',
-    is_published: true,
-  },
-  {
-    id: '11111111-1111-4111-8111-111111111002',
-    title: 'Programming in C & Problem Solving Fundamentals',
-    subject_name: 'Programming for Problem Solving',
-    unit_label: 'Unit 1 & 2',
-    course_filter: 'BCA',
-    semester: '1 SEM',
-    department_code: 'CSE',
-    summary: 'Pointers, arrays, recursion, structures, and memory allocation patterns for first-semester computing students.',
-    content_markdown: '## C Programming Core Concepts\n\n- Storage classes (auto, static, extern, register)\n- Pointer arithmetic and dynamic allocation (malloc, calloc, free)\n- File I/O modes and error handling.',
-    uploaded_by_name: 'Department of CSE Academic Desk',
-    is_published: true,
-  },
-  {
-    id: '11111111-1111-4111-8111-111111111003',
-    title: 'Pharmaceutics I — Dosage Forms & Prescription Handling',
-    subject_name: 'Pharmaceutics-I',
-    unit_label: 'Unit 1',
-    course_filter: 'B.PHARMACY',
-    semester: '1 SEM',
-    department_code: 'PHARM',
-    summary: 'Introduction to Indian Pharmacopoeia, posology calculations, powders, monophasic and biphasic liquid dosage forms.',
-    content_markdown: "## Pharmaceutics I Overview\n\n- **Pharmacopoeia Standards**: IP, BP, USP monographs.\n- **Posology**: Young's rule, Clark's rule, Dilling's rule.",
-    uploaded_by_name: 'Faculty of Pharmaceutical Sciences',
-    is_published: true,
-  },
-  {
-    id: '11111111-1111-4111-8111-111111111008',
-    title: 'Academic Integrity & Examination Guidelines (All Departments)',
-    subject_name: 'University Handbook',
-    unit_label: 'General',
-    course_filter: 'ALL',
-    semester: 'ALL',
-    department_code: 'GEN',
-    summary: 'University-wide academic calendar guidelines, attendance policy, and digital library access instructions for all enrolled students.',
-    content_markdown: '## Mewar University Student Guidelines\n\n- Minimum 75% attendance required per semester.\n- Always verify your MUR ID and Roll No. on exam schedules.',
-    uploaded_by_name: 'Office of Academic Affairs',
-    is_published: true,
-  },
-];
-
-function getDeptCode(course) {
-  const c = String(course || '').toUpperCase();
-  if (/B\.PHARMACY|M\.PHARMACY/.test(c)) return 'PHARM';
-  if (/B\.TECH|M\.TECH|DIPLOMA/.test(c)) {
-    if (/COMPUTER|INFORMATION TECHNOLOGY|ARTIFICIAL INTELLIGENCE|DATA SCIENCE|BCA|MCA/.test(c)) return 'CSE';
-    if (/CIVIL|STRUCTURAL|TRANSPORTATION|CONSTRUCTION/.test(c)) return 'CIVIL';
-    if (/ELECTRICAL|ELECTRONICS|VLSI|INSTRUMENTATION/.test(c)) return 'EE';
-    if (/MECHANICAL|MANUFACTURING|THERMAL/.test(c)) return 'MECH';
-    if (/MINING|MINE/.test(c)) return 'MINING';
-    if (/CHEMICAL|PETROCHEMICAL|POLYMER|CEMENT/.test(c)) return 'CHEM';
-    return 'ENG';
-  }
-  if (/^BCA|^MCA/.test(c)) return 'CSE';
-  if (/AGRICULTURE|HORTICULTURE|FORESTRY|AGRONOMY|FRUIT SCIENCE|VEGETABLE SCIENCE|SOIL SCIENCE|PLANT PATHOLOGY/.test(c)) return 'AGRI';
-  if (/LLB|LLM/.test(c)) return 'LAW';
-  if (/BBA|MBA|B\.COM|M\.COM|BHM/.test(c)) return 'MGMT';
-  if (/B\.SC|M\.SC/.test(c)) {
-    if (/COMPUTER SCIENCE|INFORMATION TECHNOLOGY/.test(c)) return 'CSE';
-    if (/NURSING/.test(c)) return 'NURS';
-    return 'SCI';
-  }
-  if (/BPED|BPES/.test(c)) return 'PHYSED';
-  if (/BPA|BVA|MPA|MVA/.test(c)) return 'FINEARTS';
-  if (/BJMC|BA|MA|PG DIPLOMA/.test(c)) return 'ARTS';
-  return 'GEN';
-}
 
 function parseCsvLine(line) {
   const out = [];
@@ -136,7 +70,7 @@ function parseCsvLine(line) {
 async function main() {
   validateEnv();
 
-  console.log('1/3 Seeding departments...');
+  console.log('1/2 Seeding departments...');
   const { error: deptErr } = await supabaseAdmin
     .from('departments')
     .upsert(DEPARTMENTS, { onConflict: 'code' });
@@ -160,7 +94,7 @@ async function main() {
       roll_no: String(rollRaw || '').trim() || null,
       full_name: String(nameRaw || '').trim(),
       course_branch_sem_year: String(courseRaw || '').trim() || null,
-      department_code: getDeptCode(courseRaw),
+      department_code: deriveDepartmentCode(courseRaw),
       room_no: String(roomRaw || '').trim() || null,
       status: 'active',
     });

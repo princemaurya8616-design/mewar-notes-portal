@@ -278,7 +278,7 @@ function validateNotePayload(body, fallbackDept) {
     throw err;
   }
 
-  if (resourceUrl && !/^https?:\/\//i.test(resourceUrl)) {
+  if (resourceUrl && !/^(https?:\/\/|\/api\/mock-storage\/)/i.test(resourceUrl)) {
     const err = new Error(
       'Resource URL must start with http:// or https://.'
     );

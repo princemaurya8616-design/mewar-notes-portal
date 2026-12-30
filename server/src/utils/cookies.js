@@ -6,11 +6,16 @@ export const COOKIE_NAMES = {
   studentSession: 'mu_student_session',
 };
 
-function baseCookieOptions() {
+function baseCookieOptions(res) {
+  const req = res?.req;
+  const isHttps =
+    Boolean(req?.secure) ||
+    req?.headers?.['x-forwarded-proto'] === 'https' ||
+    env.isProduction;
   return {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: env.isProduction,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
     path: '/',
   };
 }
@@ -20,36 +25,38 @@ export function setStaffSessionCookies(res, session) {
     typeof session?.expires_in === 'number'
       ? session.expires_in * 1000
       : 60 * 60 * 1000;
+  const opts = baseCookieOptions(res);
 
   res.cookie(COOKIE_NAMES.staffAccess, session.access_token, {
-    ...baseCookieOptions(),
+    ...opts,
     maxAge: accessMaxAgeMs,
   });
 
   if (session.refresh_token) {
     res.cookie(COOKIE_NAMES.staffRefresh, session.refresh_token, {
-      ...baseCookieOptions(),
+      ...opts,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
   }
 
   // Clear any student session cookie so sessions never overlap
-  res.clearCookie(COOKIE_NAMES.studentSession, baseCookieOptions());
+  res.clearCookie(COOKIE_NAMES.studentSession, opts);
 }
 
 export function setStudentSessionCookie(res, token) {
+  const opts = baseCookieOptions(res);
   res.cookie(COOKIE_NAMES.studentSession, token, {
-    ...baseCookieOptions(),
+    ...opts,
     maxAge: 4 * 60 * 60 * 1000,
   });
 
   // Clear any staff session cookies so sessions never overlap
-  res.clearCookie(COOKIE_NAMES.staffAccess, baseCookieOptions());
-  res.clearCookie(COOKIE_NAMES.staffRefresh, baseCookieOptions());
+  res.clearCookie(COOKIE_NAMES.staffAccess, opts);
+  res.clearCookie(COOKIE_NAMES.staffRefresh, opts);
 }
 
 export function clearAllAuthCookies(res) {
-  const opts = baseCookieOptions();
+  const opts = baseCookieOptions(res);
   res.clearCookie(COOKIE_NAMES.staffAccess, opts);
   res.clearCookie(COOKIE_NAMES.staffRefresh, opts);
   res.clearCookie(COOKIE_NAMES.studentSession, opts);

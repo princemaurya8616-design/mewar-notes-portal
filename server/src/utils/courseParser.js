@@ -3,29 +3,72 @@
  */
 
 export function deriveDepartmentCode(course) {
-  const c = String(course || '').toUpperCase();
-  if (/B\.PHARMACY|M\.PHARMACY/.test(c)) return 'PHARM';
+  const c = String(course || '').toUpperCase().trim();
+  if (!c) return 'GEN';
+
+  // Faculty of Pharmaceutical Sciences
+  if (/B\.PHARM|M\.PHARM|D\.PHARM|\bPHARMACY\b/.test(c)) return 'PHARM';
+
+  // Faculty of Legal Studies
+  if (/\bLLB\b|\bLLM\b/.test(c)) return 'LAW';
+
+  // Faculty of Computer Science and System Studies (Dept. of Computer Application)
+  if (/^BCA|^MCA|\bPGDCA\b/.test(c)) return 'CA';
+
+  // Faculty of Management and Commerce
+  if (/B\.COM|M\.COM/.test(c)) return 'COMM';
+  if (/\bBBA\b|\bMBA\b|\bBHM\b|\bBHMCT\b/.test(c)) return 'MGMT';
+
+  // Faculty of Education & Psychology
+  if (/D\.EL\.ED|B\.ED|MA-EDUCATION|M\.ED/.test(c)) return 'EDU';
+  if (/PSYCHOLOGY/.test(c)) return 'PSY';
+  if (/\bBPED\b|\bBPES\b|\bMPES\b|B\.P\.ED/.test(c)) return 'PHYSED';
+
+  // Faculty of Paramedical and Health Science
+  if (/\bBPT\b|\bMPT\b|PHYSIOTHERAPY/.test(c)) return 'PHYSIO';
+  if (/NURSING|CARDIAC CARE|\bBMLT\b|\bBOT\b|\bBRIT\b|\bMRIT\b|\bMLT\b|PARAMEDICAL/.test(c)) return 'PARAMED';
+
+  // Faculty of Alternative Therapy
+  if (/ASTROLOGY|VASTU/.test(c)) return 'ASTRO';
+  if (/YOGA/.test(c)) return 'YOGA';
+
+  // Faculty of Engineering and Technology
   if (/B\.TECH|M\.TECH|DIPLOMA/.test(c)) {
-    if (/COMPUTER|INFORMATION TECHNOLOGY|ARTIFICIAL INTELLIGENCE|DATA SCIENCE|BCA|MCA/.test(c)) return 'CSE';
-    if (/CIVIL|STRUCTURAL|TRANSPORTATION|CONSTRUCTION/.test(c)) return 'CIVIL';
-    if (/ELECTRICAL|ELECTRONICS|VLSI|INSTRUMENTATION/.test(c)) return 'EE';
-    if (/MECHANICAL|MANUFACTURING|THERMAL/.test(c)) return 'MECH';
-    if (/MINING|MINE/.test(c)) return 'MINING';
+    if (/MINING|\bMINE\b/.test(c)) return 'MINING';
     if (/CHEMICAL|PETROCHEMICAL|POLYMER|CEMENT/.test(c)) return 'CHEM';
-    return 'ENG';
+    if (/CIVIL|STRUCTURAL|TRANSPORTATION|CONSTRUCTION|\bCTM\b|ENVIRONMENTAL/.test(c)) return 'CIVIL';
+    if (/COMPUTER|INFORMATION TECHNOLOGY|ARTIFICIAL INTELLIGENCE|DATA SCIENCE/.test(c)) return 'CSE';
+    if (/ELECTRONICS & COMMUNICATION|ELECTRONICS AND COMMUNICATION|\bVLSI\b|DIG\. COMM/.test(c)) return 'ECE';
+    if (/ELECTRICAL|INSTRUMENTATION/.test(c)) return 'EE';
+    if (/MECHANICAL|MANUFACTURING|THERMAL|PRODUCTION/.test(c)) return 'MECH';
+    return 'CSE';
   }
-  if (/^BCA|^MCA/.test(c)) return 'CSE';
-  if (/AGRICULTURE|HORTICULTURE|FORESTRY|AGRONOMY|FRUIT SCIENCE|VEGETABLE SCIENCE|SOIL SCIENCE|PLANT PATHOLOGY/.test(c)) return 'AGRI';
-  if (/LLB|LLM/.test(c)) return 'LAW';
-  if (/BBA|MBA|B\.COM|M\.COM|BHM/.test(c)) return 'MGMT';
+
+  // Faculty of Agriculture & Veterinary Sciences
+  if (/AGRICULTURE|HORTICULTURE|FORESTRY|AGRONOMY|FRUIT SCIENCE|VEGETABLE SCIENCE|SOIL SCIENCE|PLANT PATHOLOGY/.test(c)) {
+    return 'AGRI';
+  }
+
+  // Faculty of Science & Technology
   if (/B\.SC|M\.SC/.test(c)) {
-    if (/COMPUTER SCIENCE|INFORMATION TECHNOLOGY/.test(c)) return 'CSE';
-    if (/NURSING/.test(c)) return 'NURS';
+    if (/COMPUTER SCIENCE|INFORMATION TECHNOLOGY/.test(c)) return 'CA';
+    if (/BIO-TECHNOLOGY|BIO-CHEMISTRY|BOTANY|ZOOLOGY|MICRO-BIOLOGY|MICROBIOLOGY|ENVIRONMENTAL SCIENCE|\bBCZ\b/.test(c)) {
+      return 'LIFE_SCI';
+    }
+    if (/CHEMISTRY/.test(c)) return 'CHEM_SCI';
+    if (/PHYSICS/.test(c)) return 'PHYSICS';
+    if (/MATHS|MATHEMATICS|STATISTICS/.test(c)) return 'MATHS';
     return 'SCI';
   }
-  if (/BPED|BPES/.test(c)) return 'PHYSED';
-  if (/BPA|BVA|MPA|MVA/.test(c)) return 'FINEARTS';
-  if (/BJMC|BA|MA|PG DIPLOMA/.test(c)) return 'ARTS';
+
+  // Faculty of Humanities, Social Science & Fine Arts
+  if (/ECONOMICS/.test(c)) return 'ECON';
+  if (/GEOGRAPHY/.test(c)) return 'GEOG';
+  if (/HISTORY/.test(c)) return 'HIST';
+  if (/POLITICAL SCIENCE/.test(c)) return 'POLSCI';
+  if (/SOCIOLOGY|SOCIAL WORK|MSW/.test(c)) return 'SOC';
+  if (/BJMC|JOURNALISM|^BA-|^MA-|^BPA-|^BVA-|^MPA-|^MVA-/.test(c)) return 'HUM';
+
   return 'GEN';
 }
 
@@ -120,4 +163,43 @@ export function doesNoteMatchStudent(note, studentCourseInfo, studentDeptCode) {
   }
 
   return false;
+}
+
+const DEPARTMENT_TO_FACULTY = {
+  COMM: 'Faculty of Management and Commerce',
+  MGMT: 'Faculty of Management and Commerce',
+  CA: 'Faculty of Computer Science and System Studies',
+  LAW: 'Faculty of Legal Studies',
+  EDU: 'Faculty of Education & Psychology',
+  PSY: 'Faculty of Education & Psychology',
+  PHYSED: 'Faculty of Education & Psychology',
+  CHEM: 'Faculty of Engineering and Technology',
+  CIVIL: 'Faculty of Engineering and Technology',
+  CSE: 'Faculty of Engineering and Technology',
+  ECE: 'Faculty of Engineering and Technology',
+  EE: 'Faculty of Engineering and Technology',
+  MECH: 'Faculty of Engineering and Technology',
+  MINING: 'Faculty of Engineering and Technology',
+  CHEM_SCI: 'Faculty of Science & Technology',
+  LIFE_SCI: 'Faculty of Science & Technology',
+  MATHS: 'Faculty of Science & Technology',
+  PHYSICS: 'Faculty of Science & Technology',
+  SCI: 'Faculty of Science & Technology',
+  ECON: 'Faculty of Humanities, Social Science & Fine Arts',
+  GEOG: 'Faculty of Humanities, Social Science & Fine Arts',
+  HIST: 'Faculty of Humanities, Social Science & Fine Arts',
+  HUM: 'Faculty of Humanities, Social Science & Fine Arts',
+  POLSCI: 'Faculty of Humanities, Social Science & Fine Arts',
+  SOC: 'Faculty of Humanities, Social Science & Fine Arts',
+  AGRI: 'Faculty of Agriculture & Veterinary Sciences',
+  PARAMED: 'Faculty of Paramedical and Health Science',
+  PHYSIO: 'Faculty of Paramedical and Health Science',
+  PHARM: 'Faculty of Pharmaceutical Sciences',
+  ASTRO: 'Faculty of Alternative Therapy',
+  YOGA: 'Faculty of Alternative Therapy',
+};
+
+export function getFacultyNameByDepartmentCode(departmentCode) {
+  const code = String(departmentCode || '').trim().toUpperCase();
+  return DEPARTMENT_TO_FACULTY[code] || 'Mewar University Academic Studies';
 }

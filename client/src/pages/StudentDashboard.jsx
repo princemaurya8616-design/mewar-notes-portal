@@ -136,7 +136,12 @@ export default function StudentDashboard() {
                 {courseInfo?.program || 'Program'} •{' '}
                 {courseInfo?.year || courseInfo?.semester || 'Current Term'}
               </div>
-              <div style={{ fontWeight: 700, fontSize: '0.98rem' }}>
+              {department?.facultyName && (
+                <div style={{ fontSize: '0.8rem', fontWeight: 600, opacity: 0.95, marginTop: '0.2rem' }}>
+                  {department.facultyName}
+                </div>
+              )}
+              <div style={{ fontWeight: 700, fontSize: '0.98rem', marginTop: '0.1rem' }}>
                 {department?.name || student.departmentCode}
               </div>
             </div>
