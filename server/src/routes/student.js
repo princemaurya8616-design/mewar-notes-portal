@@ -7,6 +7,7 @@ import {
 import {
   doesNoteMatchStudent,
   getFacultyNameByDepartmentCode,
+  parseNoteTerm,
   parseStudentCourseInfo,
 } from '../utils/courseParser.js';
 
@@ -17,8 +18,8 @@ router.use(requireStudentAuth);
 /**
  * GET /api/student/dashboard
  * Returns authenticated student profile (with Roll No., without Room No.),
- * strictly filtered notes for their exact course & year/semester,
- * grouped subject-wise with Teacher Name(s).
+ * strictly filtered notes across the student's full course duration,
+ * grouped subject-wise with Teacher Name(s) and term metadata.
  */
 router.get('/dashboard', async (req, res) => {
   try {
@@ -68,14 +69,24 @@ router.get('/dashboard', async (req, res) => {
       throw notesErr;
     }
 
-    const matchedNotes = (rawNotes || []).filter((note) =>
-      doesNoteMatchStudent(note, courseInfo, student.department_code)
-    );
+    const matchedNotes = (rawNotes || [])
+      .filter((note) =>
+        doesNoteMatchStudent(note, courseInfo, student.department_code)
+      )
+      .map((note) => {
+        const term = parseNoteTerm(note.semester);
+        return {
+          ...note,
+          termYear: term.noteYear,
+          termSemester: term.noteSem,
+          isAllYears: term.isAllYears,
+        };
+      });
 
-    // Build subject-wise map with Teacher names & notes
+    // Build subject-wise map with Teacher names, target terms, & notes
     const subjectMap = new Map();
 
-    // Seed with matching teacher_subjects entries so students also see subject+teacher even before notes are added
+    // Seed with matching teacher_subjects entries across the course duration
     for (const ts of registeredSubjects || []) {
       const pseudoNote = {
         department_code: ts.department_code,
@@ -85,10 +96,13 @@ router.get('/dashboard', async (req, res) => {
       if (doesNoteMatchStudent(pseudoNote, courseInfo, student.department_code)) {
         const key = ts.subject_name.trim();
         if (!subjectMap.has(key)) {
-          subjectMap.set(key, { teachers: new Set(), notes: [] });
+          subjectMap.set(key, { teachers: new Set(), targetTerms: new Set(), notes: [] });
         }
         if (ts.teacher_name) {
           subjectMap.get(key).teachers.add(ts.teacher_name);
+        }
+        if (ts.target_year) {
+          subjectMap.get(key).targetTerms.add(String(ts.target_year).trim().toUpperCase());
         }
       }
     }
@@ -96,10 +110,13 @@ router.get('/dashboard', async (req, res) => {
     for (const note of matchedNotes) {
       const key = (note.subject_name || 'General').trim();
       if (!subjectMap.has(key)) {
-        subjectMap.set(key, { teachers: new Set(), notes: [] });
+        subjectMap.set(key, { teachers: new Set(), targetTerms: new Set(), notes: [] });
       }
       if (note.uploaded_by_name) {
         subjectMap.get(key).teachers.add(note.uploaded_by_name);
+      }
+      if (note.semester) {
+        subjectMap.get(key).targetTerms.add(String(note.semester).trim().toUpperCase());
       }
       subjectMap.get(key).notes.push(note);
     }
@@ -109,6 +126,7 @@ router.get('/dashboard', async (req, res) => {
       .map(([subjectName, entry]) => ({
         subjectName,
         teacherNames: Array.from(entry.teachers),
+        targetTerms: Array.from(entry.targetTerms),
         noteCount: entry.notes.length,
         notes: entry.notes,
       }));

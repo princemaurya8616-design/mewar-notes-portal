@@ -7,13 +7,13 @@ export default function UniversityCrest({ size = 42 }) {
       alt="Mewar University Logo"
       style={{
         height: size,
-        width: 'auto',
+        width: size,
         objectFit: 'contain',
         display: 'block',
         flexShrink: 0,
-        borderRadius: 6,
-        background: '#ffffff',
-        padding: 2,
+        borderRadius: '999px',
+        background: 'transparent',
+        padding: 0,
       }}
     />
   );

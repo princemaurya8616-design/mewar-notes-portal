@@ -99,11 +99,16 @@ export function parseStudentCourseInfo(courseBranchSemYear) {
     'BBA-MBA',
     'BCA-MCA',
     'B.SC-AGRICULTURE',
+    'B.SC-FORESTRY',
+    'B.SC-HORTICULTURE',
+    'B.SC-NURSING',
+    'B.SC-CARDIAC CARE',
+    'B.SC-AIRCRAFT MAINTENANCE',
     'B.SC-BIO-TECHNOLOGY',
     'B.SC-COMPUTER SCIENCE',
     'B.SC-INFORMATION TECHNOLOGY',
-    'B.SC-NURSING',
     'PG DIPLOMA',
+    'PGDCA',
   ];
 
   let program = beforeSem.split('-')[0].trim();
@@ -114,12 +119,129 @@ export function parseStudentCourseInfo(courseBranchSemYear) {
     }
   }
 
+  const currentSem = semester ? parseInt(semester, 10) || null : null;
+  const currentYear = year
+    ? parseInt(year, 10) || 1
+    : currentSem
+      ? Math.ceil(currentSem / 2)
+      : 1;
+  const rawDuration = getCourseDurationYears(program, beforeSem);
+  const durationYears = Math.max(rawDuration, currentYear || 1);
+
   return {
     raw,
     program,
     branch: beforeSem,
     semester,
     year,
+    currentSem,
+    currentYear,
+    durationYears,
+  };
+}
+
+export function getCourseDurationYears(program, branch = '', departmentCode = '') {
+  const prog = String(program || '').trim().toUpperCase();
+  const full = String(branch || prog).trim().toUpperCase();
+  const dept = String(departmentCode || '').trim().toUpperCase();
+
+  // 5-Year Integrated & Dual-Degree Programmes
+  if (
+    /^(BA-LLB|BBA-LLB|BCA-MCA|BBA-MBA)\b/.test(prog) ||
+    /\b(BA-LLB|BBA-LLB|BCA-MCA|BBA-MBA)\b/.test(full)
+  ) {
+    return 5;
+  }
+
+  // 1-Year PG Diploma / Certificate Programmes
+  if (/^(PGDCA|PG DIPLOMA|PGD)\b/.test(prog) || /\b(PGDCA|PG DIPLOMA)\b/.test(full)) {
+    return 1;
+  }
+
+  // 4-Year Professional / Technical / Honours / Agricultural / Health Programmes
+  if (
+    /^(B\.TECH|B\.PHARMACY|B\.PHARM|B\.SC-AGRICULTURE|B\.SC-FORESTRY|B\.SC-HORTICULTURE|B\.SC-NURSING|B\.SC-CARDIAC CARE|B\.SC-AIRCRAFT MAINTENANCE|BMLT|BOT|BRIT|BPT|BPA|BVA|BHM|BHMCT)\b/.test(
+      prog
+    ) ||
+    /\b(B\.TECH|B\.PHARMACY|B\.PHARM|B\.SC-AGRICULTURE|B\.SC-FORESTRY|B\.SC-HORTICULTURE|B\.SC-NURSING|B\.SC-CARDIAC CARE|B\.SC-AIRCRAFT MAINTENANCE|BMLT|BOT|BRIT|BPT|BPA|BVA|BHM|BHMCT)\b/.test(
+      full
+    )
+  ) {
+    return 4;
+  }
+
+  // 2-Year Postgraduate, Pharmacy Diploma & Education Programmes
+  if (
+    /^(MCA|MBA|M\.TECH|M\.SC|M\.COM|M\.PHARMACY|M\.PHARM|MA|MSW|LLM|MPA|MVA|MPT|MRIT|B\.ED|D\.EL\.ED|BPED|B\.P\.ED|MPES|D\.PHARMACY|D\.PHARM)\b/.test(
+      prog
+    ) ||
+    /^(MCA|MBA|M\.TECH|M\.SC|M\.COM|M\.PHARM|MA-|MSW|LLM|MPA-|MVA-|MPT|MRIT|B\.ED|D\.EL\.ED|BPED|MPES|D\.PHARM)/.test(
+      full
+    )
+  ) {
+    return 2;
+  }
+
+  // 3-Year Undergraduate & Engineering Diploma Programmes
+  if (
+    /^(BCA|BBA|B\.COM|B\.SC|BA|LLB|BJMC|BPES|DIPLOMA)\b/.test(prog) ||
+    /^(BCA|BBA|B\.COM|B\.SC|BA|LLB|BJMC|BPES|DIPLOMA)/.test(full)
+  ) {
+    return 3;
+  }
+
+  // Department-based sensible fallback
+  if (['PHARM', 'AGRI', 'PHYSIO'].includes(dept) && full.startsWith('B')) {
+    return 4;
+  }
+  if (full.startsWith('M.') || full.startsWith('MA-') || full.startsWith('MBA')) {
+    return 2;
+  }
+  return 3;
+}
+
+export function parseNoteTerm(semesterLabel) {
+  const normalized = String(semesterLabel || 'ALL')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+
+  if (!normalized || normalized === 'ALL') {
+    return {
+      normalized: 'ALL',
+      isAllYears: true,
+      noteYear: null,
+      noteSem: null,
+    };
+  }
+
+  const semMatch = normalized.match(/^(\d+)\s*SEM\b/i);
+  if (semMatch) {
+    const noteSem = parseInt(semMatch[1], 10);
+    return {
+      normalized,
+      isAllYears: false,
+      noteYear: noteSem >= 1 ? Math.ceil(noteSem / 2) : null,
+      noteSem: noteSem >= 1 ? noteSem : null,
+    };
+  }
+
+  const yearMatch = normalized.match(/^(\d+)\s*YEAR\b/i);
+  if (yearMatch) {
+    const noteYear = parseInt(yearMatch[1], 10);
+    return {
+      normalized,
+      isAllYears: false,
+      noteYear: noteYear >= 1 ? noteYear : null,
+      noteSem: null,
+    };
+  }
+
+  return {
+    normalized,
+    isAllYears: false,
+    noteYear: null,
+    noteSem: null,
   };
 }
 
@@ -149,16 +271,30 @@ export function doesNoteMatchStudent(note, studentCourseInfo, studentDeptCode) {
     return false;
   }
 
-  // Year / Semester match: e.g. BCA 1 SEM (1 YEAR) student must NOT see 3 SEM / 2 YEAR notes
-  if (noteSem === 'ALL' || !noteSem) {
+  // Allow all years & semesters up to the student's full course duration
+  const term = parseNoteTerm(noteSem);
+  if (term.isAllYears) {
     return true;
   }
 
-  const normalizedNoteSem = noteSem.replace(/\s+/g, ' ').trim();
-  if (studentCourseInfo.semester && normalizedNoteSem === studentCourseInfo.semester) {
+  const maxAllowedYear = Math.max(
+    studentCourseInfo.durationYears ||
+      getCourseDurationYears(
+        studentCourseInfo.program,
+        studentCourseInfo.branch,
+        studentDeptCode
+      ),
+    studentCourseInfo.currentYear || 1
+  );
+
+  if (term.noteYear !== null) {
+    return term.noteYear >= 1 && term.noteYear <= maxAllowedYear;
+  }
+
+  if (studentCourseInfo.semester && term.normalized === studentCourseInfo.semester) {
     return true;
   }
-  if (studentCourseInfo.year && normalizedNoteSem === studentCourseInfo.year) {
+  if (studentCourseInfo.year && term.normalized === studentCourseInfo.year) {
     return true;
   }
 

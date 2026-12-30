@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LogOut, MoreVertical, User } from 'lucide-react';
+import { LogOut, Search, User, UserCircle2, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import PWAInstallButton from './PWAInstallButton.jsx';
 import UniversityCrest from './UniversityCrest.jsx';
 
 const ROLE_LABELS = {
@@ -15,11 +16,18 @@ export default function DashboardHeader({
   navItems = [],
   activeNav,
   onSelectNav,
+  hideMobileMenu = false,
+  onOpenSearch,
+  isSearchActive = false,
+  searchValue = '',
+  onSearchChange,
+  onSearchFocus,
 }) {
   const { userType, user, logout } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
+  const desktopSearchRef = useRef(null);
 
   useEffect(() => {
     function handleOutside(e) {
@@ -60,82 +68,219 @@ export default function DashboardHeader({
         </div>
       </div>
 
-      {/* Desktop Actions */}
-      <div className="mu-nav-actions mu-desktop-only">
-        {user && <span className="mu-badge">{identityLabel}</span>}
-        <button
-          type="button"
-          className="mu-btn mu-btn-danger mu-btn-sm"
-          onClick={handleLogout}
-        >
-          <LogOut size={15} />
-          Logout
-        </button>
-      </div>
-
-      {/* Mobile Floating 3-Dot Menu */}
-      <div className="mu-mobile-menu-wrap mu-mobile-only" ref={menuRef}>
-        <button
-          type="button"
-          className="mu-dots-btn"
-          aria-label="Open navigation menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((prev) => !prev)}
-        >
-          <MoreVertical size={20} />
-        </button>
-
-        {menuOpen && (
-          <div className="mu-floating-menu" role="menu">
-            {user && (
-              <div className="mu-floating-menu-user">
-                <User size={15} style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
-                    {userType === 'staff' ? user.displayName : user.fullName}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                    {userType === 'staff'
-                      ? `${ROLE_LABELS[user.role] || user.role} (${user.loginId})`
-                      : user.murId}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {navItems.length > 0 && (
-              <div className="mu-floating-menu-section">
-                {navItems.map((item) => (
+      {/* Student Header Controls: Full-Width Search (Desktop) + Search Icon + Profile Dropdown (Desktop & Mobile) */}
+      {onOpenSearch ? (
+        <div className="mu-student-header-controls">
+          <div className="mu-header-search-wrap">
+            {onSearchChange && (
+              <div
+                className={`mu-header-search-box mu-desktop-only ${
+                  isSearchActive ? 'active' : ''
+                }`}
+              >
+                <input
+                  ref={desktopSearchRef}
+                  type="search"
+                  className="mu-header-search-input"
+                  placeholder="Search any subject, note, unit, or teacher..."
+                  value={searchValue}
+                  onFocus={() => onSearchFocus?.()}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                />
+                {searchValue && (
                   <button
-                    key={item.id}
                     type="button"
-                    role="menuitem"
-                    className={`mu-floating-menu-item ${
-                      activeNav === item.id ? 'active' : ''
-                    }`}
+                    className="mu-header-search-clear"
+                    aria-label="Clear search"
                     onClick={() => {
-                      onSelectNav?.(item.id);
-                      setMenuOpen(false);
+                      onSearchChange('');
+                      desktopSearchRef.current?.focus();
                     }}
                   >
-                    {item.label}
+                    <X size={13} strokeWidth={2.2} />
                   </button>
-                ))}
+                )}
               </div>
             )}
-
             <button
               type="button"
-              role="menuitem"
-              className="mu-floating-menu-item danger"
+              className={`mu-header-icon-btn ${isSearchActive ? 'active' : ''}`}
+              aria-label="Search notes, subjects, or teachers"
+              title="Search"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenSearch();
+                setTimeout(() => desktopSearchRef.current?.focus(), 40);
+              }}
+            >
+              <Search size={18} strokeWidth={2.2} />
+            </button>
+            <div className="mu-desktop-only">
+              <PWAInstallButton variant="header" />
+            </div>
+          </div>
+
+          {!hideMobileMenu && (
+            <div className="mu-mobile-menu-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className="mu-dots-btn mu-profile-icon-btn"
+                aria-label="Open profile menu"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((prev) => !prev)}
+                title={identityLabel || 'Profile'}
+              >
+                <UserCircle2 size={22} />
+              </button>
+
+              {menuOpen && (
+                <div className="mu-floating-menu" role="menu">
+                  {user && (
+                    <div className="mu-floating-menu-user">
+                      <User size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>
+                          {userType === 'staff' ? user.displayName : user.fullName}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                          {userType === 'staff'
+                            ? `${ROLE_LABELS[user.role] || user.role} (${user.loginId})`
+                            : user.murId}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {navItems.length > 0 && (
+                    <div className="mu-floating-menu-section">
+                      {navItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          className={`mu-floating-menu-item ${
+                            activeNav === item.id ? 'active' : ''
+                          }`}
+                          onClick={() => {
+                            onSelectNav?.(item.id);
+                            setMenuOpen(false);
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <PWAInstallButton
+                    variant="menu"
+                    onActionComplete={() => setMenuOpen(false)}
+                  />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mu-floating-menu-item danger"
+                    onClick={handleLogout}
+                  >
+                    <LogOut size={15} />
+                    Logout
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Staff / Standard Desktop Actions */}
+          <div className="mu-nav-actions mu-desktop-only">
+            <PWAInstallButton variant="header" />
+            {user && <span className="mu-badge">{identityLabel}</span>}
+            <button
+              type="button"
+              className="mu-btn mu-btn-danger mu-btn-sm"
               onClick={handleLogout}
             >
               <LogOut size={15} />
               Logout
             </button>
           </div>
-        )}
-      </div>
+
+          {/* Mobile Floating Profile Icon Menu */}
+          {!hideMobileMenu && (
+            <div className="mu-mobile-header-actions mu-mobile-only">
+              <div className="mu-mobile-menu-wrap" ref={menuRef}>
+                <button
+                  type="button"
+                  className="mu-dots-btn mu-profile-icon-btn"
+                  aria-label="Open profile menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                >
+                  <UserCircle2 size={22} />
+                </button>
+
+                {menuOpen && (
+                  <div className="mu-floating-menu" role="menu">
+                    {user && (
+                      <div className="mu-floating-menu-user">
+                        <User size={15} style={{ flexShrink: 0 }} />
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
+                            {userType === 'staff' ? user.displayName : user.fullName}
+                          </div>
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            {userType === 'staff'
+                              ? `${ROLE_LABELS[user.role] || user.role} (${user.loginId})`
+                              : user.murId}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {navItems.length > 0 && (
+                      <div className="mu-floating-menu-section">
+                        {navItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="menuitem"
+                            className={`mu-floating-menu-item ${
+                              activeNav === item.id ? 'active' : ''
+                            }`}
+                            onClick={() => {
+                              onSelectNav?.(item.id);
+                              setMenuOpen(false);
+                            }}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <PWAInstallButton
+                      variant="menu"
+                      onActionComplete={() => setMenuOpen(false)}
+                    />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mu-floating-menu-item danger"
+                      onClick={handleLogout}
+                    >
+                      <LogOut size={15} />
+                      Logout
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </header>
   );
 }

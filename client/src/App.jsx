@@ -1,5 +1,6 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import OfflineIndicator from './components/OfflineIndicator.jsx';
 import ProtectedRoute from './components/ProtectedRoute.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
 import ChiefAdminDashboard from './pages/ChiefAdminDashboard.jsx';
@@ -12,6 +13,7 @@ import TeacherDashboard from './pages/TeacherDashboard.jsx';
 export default function App() {
   return (
     <AuthProvider>
+      <OfflineIndicator />
       <BrowserRouter>
         <Routes>
           {/* Default Public Homepage — Student Login Only */}

@@ -1,372 +1,1517 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
+  BookMarked,
   BookOpen,
+  CalendarDays,
+  ChevronRight,
+  Clock,
+  ExternalLink,
   FileText,
+  Flower2,
   GraduationCap,
-  Layers,
   Search,
   User,
   UserCheck,
+  X,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
+import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NoticeBanner from '../components/NoticeBanner.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 import { apiRequest } from '../services/api.js';
 
+const DASH_CACHE_TTL_MS = 3 * 60 * 1000;
+
+function getCacheKey(murId) {
+  return `mu_student_dash_v1_${murId || 'active'}`;
+}
+
+function readCachedDashboard(murId) {
+  try {
+    const raw = sessionStorage.getItem(getCacheKey(murId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.student && Array.isArray(parsed.notes)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedDashboard(murId, payload) {
+  try {
+    const serialized = JSON.stringify({ ...payload, _cachedAt: Date.now() });
+    if (payload?.student?.murId) {
+      sessionStorage.setItem(getCacheKey(payload.student.murId), serialized);
+    }
+    if (murId) {
+      sessionStorage.setItem(getCacheKey(murId), serialized);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function getOrdinalYear(yearNum) {
+  if (yearNum === 1) return '1st Year';
+  if (yearNum === 2) return '2nd Year';
+  if (yearNum === 3) return '3rd Year';
+  return `${yearNum}th Year`;
+}
+
+function parseTermFromLabel(label, precomputed) {
+  if (precomputed && (precomputed.termYear || precomputed.isAllYears)) {
+    return {
+      year: precomputed.termYear || null,
+      sem: precomputed.termSemester || null,
+      isAllYears: Boolean(precomputed.isAllYears),
+      normalized: String(label || 'ALL').trim().toUpperCase(),
+    };
+  }
+  const normalized = String(label || 'ALL')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (!normalized || normalized === 'ALL') {
+    return { year: null, sem: null, isAllYears: true, normalized: 'ALL' };
+  }
+  const semMatch = normalized.match(/^(\d+)\s*SEM\b/i);
+  if (semMatch) {
+    const sem = parseInt(semMatch[1], 10);
+    return {
+      year: sem >= 1 ? Math.ceil(sem / 2) : null,
+      sem: sem >= 1 ? sem : null,
+      isAllYears: false,
+      normalized,
+    };
+  }
+  const yearMatch = normalized.match(/^(\d+)\s*YEAR\b/i);
+  if (yearMatch) {
+    const year = parseInt(yearMatch[1], 10);
+    return {
+      year: year >= 1 ? year : null,
+      sem: null,
+      isAllYears: false,
+      normalized,
+    };
+  }
+  return { year: null, sem: null, isAllYears: false, normalized };
+}
+
+function parseUnitNumber(unitLabel) {
+  const str = String(unitLabel || '').trim();
+  if (!str) return 999;
+  const match = str.match(/(\d+)/);
+  return match ? parseInt(match[1], 10) : 999;
+}
+
+function normalizeUnitLabel(unitLabel) {
+  const str = String(unitLabel || '').trim();
+  if (!str) return '';
+  const unitMatch = str.match(/^unit[\s\-_]*(\d+)$/i);
+  if (unitMatch) return `Unit ${parseInt(unitMatch[1], 10)}`;
+  return str;
+}
+
+function formatCompactTermBadge(term, rawSemester) {
+  if (term.isAllYears) return 'General';
+  if (term.sem) return `Sem ${term.sem}`;
+  if (term.year) return getOrdinalYear(term.year);
+  return rawSemester || 'General';
+}
+
+function sortNotesRecentFirst(notes) {
+  return [...notes].sort((a, b) => {
+    const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
+    const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
+    if (timeA !== timeB) return timeB - timeA;
+    const ua = parseUnitNumber(a.unit_label);
+    const ub = parseUnitNumber(b.unit_label);
+    if (ua !== ub) return ub - ua;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+}
+
+// Typo-tolerant Fuzzy Search Helpers
+function normalizeSearchText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildAcronym(str) {
+  const words = normalizeSearchText(str).split(' ').filter(Boolean);
+  if (words.length < 2) return '';
+  return words.map((w) => w[0]).join('');
+}
+
+function levenshteinDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  if (Math.abs(m - n) > 4) return Math.abs(m - n);
+
+  const prev = new Array(n + 1);
+  const curr = new Array(n + 1);
+  for (let j = 0; j <= n; j += 1) prev[j] = j;
+
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= n; j += 1) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+function bigramDiceSimilarity(a, b) {
+  if (a.length < 2 || b.length < 2) return 0;
+  const setA = new Map();
+  for (let i = 0; i < a.length - 1; i += 1) {
+    const bg = a.slice(i, i + 2);
+    setA.set(bg, (setA.get(bg) || 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < b.length - 1; i += 1) {
+    const bg = b.slice(i, i + 2);
+    const count = setA.get(bg) || 0;
+    if (count > 0) {
+      overlap += 1;
+      setA.set(bg, count - 1);
+    }
+  }
+  return (2 * overlap) / (a.length - 1 + (b.length - 1));
+}
+
+function scoreFieldMatch(queryNorm, queryTokens, text, weight = 1) {
+  const clean = normalizeSearchText(text);
+  if (!clean) return 0;
+  if (clean === queryNorm) return 120 * weight;
+  if (clean.includes(queryNorm)) return 85 * weight;
+
+  const acronym = buildAcronym(clean);
+  if (acronym && acronym === queryNorm.replace(/\s+/g, '')) {
+    return 95 * weight;
+  }
+  if (acronym && acronym.includes(queryNorm.replace(/\s+/g, '')) && queryNorm.length >= 2) {
+    return 70 * weight;
+  }
+
+  const targetWords = clean.split(' ').filter(Boolean);
+  let totalScore = 0;
+
+  for (const qt of queryTokens) {
+    if (!qt) continue;
+    let bestTokenScore = 0;
+
+    if (clean.includes(qt)) {
+      bestTokenScore = Math.max(bestTokenScore, 55);
+    }
+
+    for (const tw of targetWords) {
+      if (tw === qt) {
+        bestTokenScore = Math.max(bestTokenScore, 75);
+        break;
+      }
+      if (tw.startsWith(qt) && qt.length >= 2) {
+        bestTokenScore = Math.max(bestTokenScore, 62);
+        continue;
+      }
+      const maxDist = qt.length <= 4 ? 1 : 2;
+      const dist = levenshteinDistance(qt, tw);
+      if (dist <= maxDist) {
+        bestTokenScore = Math.max(bestTokenScore, 50 - dist * 14);
+        continue;
+      }
+      // Partial prefix typo check when word lengths differ
+      if (tw.length > qt.length + 1 && qt.length >= 3) {
+        const prefixSlice = tw.slice(0, qt.length + 1);
+        const pDist = levenshteinDistance(qt, prefixSlice);
+        if (pDist <= maxDist) {
+          bestTokenScore = Math.max(bestTokenScore, 42 - pDist * 10);
+        }
+      }
+      const dice = bigramDiceSimilarity(qt, tw);
+      if (dice >= 0.45) {
+        bestTokenScore = Math.max(bestTokenScore, Math.round(dice * 45));
+      }
+    }
+
+    totalScore += bestTokenScore;
+  }
+
+  // Whole-phrase Dice fallback for joined words like "cloudcomputing"
+  const compactQuery = queryNorm.replace(/\s+/g, '');
+  const compactTarget = clean.replace(/\s+/g, '');
+  if (compactQuery.length >= 3 && compactTarget.length >= 3) {
+    const wholeDice = bigramDiceSimilarity(compactQuery, compactTarget);
+    if (wholeDice >= 0.42) {
+      totalScore = Math.max(totalScore, Math.round(wholeDice * 60));
+    }
+  }
+
+  return totalScore * weight;
+}
+
+function buildSubjectCardsFromList(allSubjects) {
+  return allSubjects
+    .map((sub) => {
+      const sortedNotes = sortNotesRecentFirst(sub.notes || []);
+      const teachers = new Set(
+        sortedNotes.map((n) => n.uploaded_by_name).filter(Boolean)
+      );
+      if (teachers.size === 0) {
+        for (const tn of sub.teacherNames || []) teachers.add(tn);
+      }
+
+      const unitMap = new Map();
+      for (const n of sortedNotes) {
+        const norm = normalizeUnitLabel(n.unit_label);
+        if (norm && !unitMap.has(norm)) {
+          unitMap.set(norm, {
+            label: norm,
+            order: parseUnitNumber(norm),
+          });
+        }
+      }
+      const unitLabels = Array.from(unitMap.values())
+        .sort((a, b) =>
+          a.order !== b.order ? a.order - b.order : a.label.localeCompare(b.label)
+        )
+        .map((u) => u.label);
+
+      const latestTime = sortedNotes[0]?.created_at
+        ? new Date(sortedNotes[0].created_at).getTime()
+        : 0;
+
+      // Determine best matching year & semester for navigation from search
+      const firstNote = sortedNotes[0];
+      const parsedTerm = firstNote
+        ? parseTermFromLabel(firstNote.semester, firstNote)
+        : parseTermFromLabel((sub.targetTerms || [])[0] || 'ALL');
+
+      return {
+        subjectName: sub.subjectName,
+        teacherNames: Array.from(teachers),
+        notes: sortedNotes,
+        unitLabels,
+        latestTime,
+        targetYear: parsedTerm.year,
+        targetSem: parsedTerm.sem,
+      };
+    })
+    .filter((s) => s.notes.length > 0 || s.teacherNames.length > 0)
+    .sort((a, b) => b.latestTime - a.latestTime);
+}
+
+function fuzzySearchDashboard(query, allNotes, allSubjects) {
+  const queryNorm = normalizeSearchText(query);
+  const queryTokens = queryNorm.split(' ').filter(Boolean);
+  const allSubjectCards = buildSubjectCardsFromList(allSubjects);
+  const recentNotes = sortNotesRecentFirst(allNotes);
+
+  if (!queryNorm) {
+    return {
+      subjects: allSubjectCards,
+      notes: recentNotes,
+      isFuzzyFallback: false,
+      hasExactMatches: true,
+    };
+  }
+
+  const scoredSubjects = allSubjectCards
+    .map((sub) => {
+      const nameScore = scoreFieldMatch(queryNorm, queryTokens, sub.subjectName, 1.5);
+      const teacherScore = Math.max(
+        0,
+        ...sub.teacherNames.map((t) => scoreFieldMatch(queryNorm, queryTokens, t, 1.25))
+      );
+      const noteTitleScore = Math.max(
+        0,
+        ...sub.notes.map((n) => scoreFieldMatch(queryNorm, queryTokens, n.title, 0.9))
+      );
+      const score = Math.max(nameScore, teacherScore, noteTitleScore);
+      return { item: sub, score };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.item.latestTime - a.item.latestTime;
+    });
+
+  const scoredNotes = recentNotes
+    .map((note) => {
+      const titleScore = scoreFieldMatch(queryNorm, queryTokens, note.title, 1.45);
+      const subjectScore = scoreFieldMatch(
+        queryNorm,
+        queryTokens,
+        note.subject_name,
+        1.25
+      );
+      const teacherScore = scoreFieldMatch(
+        queryNorm,
+        queryTokens,
+        note.uploaded_by_name,
+        1.15
+      );
+      const unitScore = scoreFieldMatch(queryNorm, queryTokens, note.unit_label, 1.0);
+      const semScore = scoreFieldMatch(queryNorm, queryTokens, note.semester, 0.95);
+      const summaryScore = scoreFieldMatch(queryNorm, queryTokens, note.summary, 0.8);
+      const score = Math.max(
+        titleScore,
+        subjectScore,
+        teacherScore,
+        unitScore,
+        semScore,
+        summaryScore
+      );
+      return { item: note, score };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const tA = a.item.created_at ? new Date(a.item.created_at).getTime() : 0;
+      const tB = b.item.created_at ? new Date(b.item.created_at).getTime() : 0;
+      return tB - tA;
+    });
+
+  const matchedSubjects = scoredSubjects
+    .filter((entry) => entry.score >= 22)
+    .map((entry) => entry.item);
+  const matchedNotes = scoredNotes
+    .filter((entry) => entry.score >= 20)
+    .map((entry) => entry.item);
+
+  const hasExactMatches = matchedSubjects.length > 0 || matchedNotes.length > 0;
+
+  if (hasExactMatches) {
+    return {
+      subjects: matchedSubjects,
+      notes: matchedNotes,
+      isFuzzyFallback: false,
+      hasExactMatches: true,
+    };
+  }
+
+  // Graceful related fallback for heavy typos so user always gets relevant content
+  return {
+    subjects: scoredSubjects.slice(0, 4).map((e) => e.item),
+    notes: scoredNotes.slice(0, 6).map((e) => e.item),
+    isFuzzyFallback: true,
+    hasExactMatches: false,
+  };
+}
+
+// Predefined falling flower particles for smooth GPU-only animation inside Profile Card
+const HERO_FLOWERS = [
+  { id: 1, left: '6%', size: 15, delay: '-1.2s', duration: '6.8s', drift: '18px' },
+  { id: 2, left: '16%', size: 12, delay: '-4.4s', duration: '8.2s', drift: '-14px' },
+  { id: 3, left: '28%', size: 17, delay: '-2.6s', duration: '7.4s', drift: '22px' },
+  { id: 4, left: '39%', size: 13, delay: '-5.8s', duration: '6.4s', drift: '-18px' },
+  { id: 5, left: '51%', size: 16, delay: '-0.8s', duration: '7.9s', drift: '16px' },
+  { id: 6, left: '63%', size: 12, delay: '-3.5s', duration: '6.9s', drift: '-20px' },
+  { id: 7, left: '74%', size: 18, delay: '-6.1s', duration: '8.6s', drift: '14px' },
+  { id: 8, left: '84%', size: 14, delay: '-2.1s', duration: '7.1s', drift: '-15px' },
+  { id: 9, left: '93%', size: 15, delay: '-4.9s', duration: '6.6s', drift: '-22px' },
+  { id: 10, left: '44%', size: 11, delay: '-7.3s', duration: '9.1s', drift: '20px' },
+];
+
 export default function StudentDashboard() {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const { user: authUser } = useAuth();
+
+  const [data, setData] = useState(() => readCachedDashboard(authUser?.murId));
+  const [loading, setLoading] = useState(() => !readCachedDashboard(authUser?.murId));
   const [error, setError] = useState('');
+
+  // Independent Page Navigation States:
+  // Recent/Home: selectedYear=null, selectedSem=null, selectedSubject=null, isSearchPage=false
+  // Search Page: isSearchPage=true
+  // Year Page: selectedYear=1..N, selectedSem=null
+  // Semester Subjects Page: selectedYear=1..N, selectedSem=1..2N, selectedSubject=null
+  // Subject Units Page: selectedSubject='...'
+  const [selectedYear, setSelectedYear] = useState(null);
+  const [selectedSem, setSelectedSem] = useState(null);
+  const [selectedSubject, setSelectedSubject] = useState(null);
+  const [selectedUnit, setSelectedUnit] = useState('ALL');
+  const [isSearchPage, setIsSearchPage] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedSubject, setSelectedSubject] = useState('ALL');
   const [selectedNote, setSelectedNote] = useState(null);
 
-  useEffect(() => {
-    let active = true;
-    apiRequest('/student/dashboard')
-      .then((res) => {
-        if (active) setData(res);
-      })
-      .catch((err) => {
-        if (active) setError(err.message || 'Unable to load academic notes.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+  const searchInputRef = useRef(null);
+  const contentScrollRef = useRef(null);
+
+  const scrollToTop = useCallback(() => {
+    contentScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const filteredSubjects = useMemo(() => {
-    const subjects = data?.subjects || [];
-    const q = searchQuery.trim().toLowerCase();
-
-    return subjects
-      .filter(
-        (sub) =>
-          selectedSubject === 'ALL' || sub.subjectName === selectedSubject
-      )
-      .map((sub) => {
-        if (!q) return sub;
-        const matched = sub.notes.filter(
-          (n) =>
-            n.title.toLowerCase().includes(q) ||
-            n.subject_name.toLowerCase().includes(q) ||
-            (n.uploaded_by_name || '').toLowerCase().includes(q) ||
-            (n.unit_label || '').toLowerCase().includes(q) ||
-            (n.summary || '').toLowerCase().includes(q)
-        );
-        return { ...sub, notes: matched, noteCount: matched.length };
-      })
-      .filter(
-        (sub) => sub.notes.length > 0 || (!q && sub.teacherNames?.length > 0)
-      );
-  }, [data, searchQuery, selectedSubject]);
-
-  const totalVisibleNotes = useMemo(
-    () => filteredSubjects.reduce((acc, s) => acc + s.notes.length, 0),
-    [filteredSubjects]
+  const loadDashboard = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent && !data) {
+        setLoading(true);
+      }
+      try {
+        const res = await apiRequest('/student/dashboard');
+        setData(res);
+        setError('');
+        writeCachedDashboard(authUser?.murId, res);
+      } catch (err) {
+        if (!data) {
+          setError(err.message || 'Unable to load academic notes.');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [authUser?.murId]
   );
 
-  if (loading) {
+  useEffect(() => {
+    const cached = readCachedDashboard(authUser?.murId);
+    if (cached) {
+      setData((prev) => prev || cached);
+      setLoading(false);
+    }
+    const isFresh =
+      cached?._cachedAt && Date.now() - cached._cachedAt < DASH_CACHE_TTL_MS;
+    if (!isFresh) {
+      loadDashboard({ silent: Boolean(cached || data) });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.murId]);
+
+  useEffect(() => {
+    if (isSearchPage && searchInputRef.current) {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag !== 'INPUT') {
+        const timer = setTimeout(() => {
+          searchInputRef.current?.focus();
+        }, 60);
+        return () => clearTimeout(timer);
+      }
+    }
+    return undefined;
+  }, [isSearchPage]);
+
+  const courseInfo = data?.courseInfo;
+  const durationYears = Math.max(
+    courseInfo?.durationYears || 3,
+    courseInfo?.currentYear || 1
+  );
+  const currentYear = courseInfo?.currentYear || 1;
+  const currentSem = useMemo(() => {
+    if (courseInfo?.currentSem) return Number(courseInfo.currentSem);
+    const semMatch = String(courseInfo?.semester || '').match(/(\d+)/);
+    if (semMatch) return parseInt(semMatch[1], 10);
+    return currentYear ? currentYear * 2 - 1 : 1;
+  }, [courseInfo, currentYear]);
+
+  const allNotes = useMemo(() => data?.notes || [], [data]);
+  const allSubjects = useMemo(() => data?.subjects || [], [data]);
+
+  const noteMatchesYearSem = useCallback((note, targetYear, targetSem) => {
+    const term = parseTermFromLabel(note.semester, note);
+    if (term.isAllYears) return true;
+    if (targetSem) {
+      if (term.sem === targetSem) return true;
+      if (term.year === targetYear && !term.sem) return true;
+      return false;
+    }
+    if (targetYear) {
+      return term.year === targetYear;
+    }
+    return true;
+  }, []);
+
+  // Build Subject + Teacher directory cards sorted recent-first
+  const getSubjectsForYearSem = useCallback(
+    (targetYear, targetSem) => {
+      const map = new Map();
+
+      for (const sub of allSubjects) {
+        const matchingNotes = sub.notes.filter((n) =>
+          noteMatchesYearSem(n, targetYear, targetSem)
+        );
+        const targetsThisTerm = (sub.targetTerms || []).some((tLabel) => {
+          const t = parseTermFromLabel(tLabel);
+          if (t.isAllYears) return true;
+          if (targetSem) {
+            return t.sem === targetSem || (t.year === targetYear && !t.sem);
+          }
+          return t.year === targetYear;
+        });
+
+        if (matchingNotes.length === 0 && !targetsThisTerm) continue;
+
+        const teachers = new Set(
+          matchingNotes.map((n) => n.uploaded_by_name).filter(Boolean)
+        );
+        if (teachers.size === 0) {
+          for (const tn of sub.teacherNames || []) teachers.add(tn);
+        }
+
+        const sortedNotes = sortNotesRecentFirst(matchingNotes);
+        const unitMap = new Map();
+        for (const n of sortedNotes) {
+          const norm = normalizeUnitLabel(n.unit_label);
+          if (norm && !unitMap.has(norm)) {
+            unitMap.set(norm, {
+              label: norm,
+              order: parseUnitNumber(norm),
+            });
+          }
+        }
+        const unitLabels = Array.from(unitMap.values())
+          .sort((a, b) =>
+            a.order !== b.order ? a.order - b.order : a.label.localeCompare(b.label)
+          )
+          .map((u) => u.label);
+
+        const latestTime = sortedNotes[0]?.created_at
+          ? new Date(sortedNotes[0].created_at).getTime()
+          : 0;
+
+        map.set(sub.subjectName, {
+          subjectName: sub.subjectName,
+          teacherNames: Array.from(teachers),
+          notes: sortedNotes,
+          unitLabels,
+          latestTime,
+        });
+      }
+
+      return Array.from(map.values())
+        .filter((item) => item.notes.length > 0 || item.teacherNames.length > 0)
+        .sort((a, b) => {
+          if (b.latestTime !== a.latestTime) {
+            return b.latestTime - a.latestTime;
+          }
+          if (b.notes.length !== a.notes.length) {
+            return b.notes.length - a.notes.length;
+          }
+          return a.subjectName.localeCompare(b.subjectName);
+        });
+    },
+    [allSubjects, noteMatchesYearSem]
+  );
+
+  // Recent semester subject list for Recent/Home Page
+  const homeSemInfo = useMemo(() => {
+    const activeSubjects = getSubjectsForYearSem(currentYear, currentSem);
+    if (activeSubjects.some((s) => s.notes.length > 0)) {
+      return { year: currentYear, sem: currentSem };
+    }
+    const recent = sortNotesRecentFirst(allNotes)[0];
+    if (recent) {
+      const t = parseTermFromLabel(recent.semester, recent);
+      return {
+        year: t.year || currentYear,
+        sem: t.sem || currentSem,
+      };
+    }
+    return { year: currentYear, sem: currentSem };
+  }, [allNotes, currentYear, currentSem, getSubjectsForYearSem]);
+
+  const homeSubjectList = useMemo(
+    () => getSubjectsForYearSem(homeSemInfo.year, homeSemInfo.sem),
+    [homeSemInfo, getSubjectsForYearSem]
+  );
+
+  // Dedicated Global Typo-Tolerant Search Results
+  const globalSearchResult = useMemo(
+    () => fuzzySearchDashboard(searchQuery, allNotes, allSubjects),
+    [searchQuery, allNotes, allSubjects]
+  );
+
+  const yearButtons = useMemo(() => {
+    const list = [];
+    for (let y = 1; y <= durationYears; y += 1) {
+      list.push({ year: y, label: getOrdinalYear(y) });
+    }
+    return list;
+  }, [durationYears]);
+
+  const yearSemesterCards = useMemo(() => {
+    if (!selectedYear) return [];
+    const s1 = selectedYear * 2 - 1;
+    const s2 = selectedYear * 2;
+    return [s1, s2].map((semNum) => {
+      const subs = getSubjectsForYearSem(selectedYear, semNum);
+      const noteCount = subs.reduce((acc, s) => acc + s.notes.length, 0);
+      return {
+        sem: semNum,
+        label: `Semester ${semNum}`,
+        subjectCount: subs.length,
+        noteCount,
+        isCurrent: semNum === currentSem,
+      };
+    });
+  }, [selectedYear, currentSem, getSubjectsForYearSem]);
+
+  const semesterSubjectList = useMemo(() => {
+    if (!selectedYear || !selectedSem) return [];
+    return getSubjectsForYearSem(selectedYear, selectedSem);
+  }, [selectedYear, selectedSem, getSubjectsForYearSem]);
+
+  const selectedSubjectAllNotes = useMemo(() => {
+    if (!selectedSubject || !selectedYear || !selectedSem) return [];
+    const matched = allNotes.filter(
+      (n) =>
+        n.subject_name === selectedSubject &&
+        noteMatchesYearSem(n, selectedYear, selectedSem)
+    );
+    return sortNotesRecentFirst(matched);
+  }, [allNotes, selectedSubject, selectedYear, selectedSem, noteMatchesYearSem]);
+
+  const selectedSubjectTeachers = useMemo(() => {
+    const fromNotes = Array.from(
+      new Set(selectedSubjectAllNotes.map((n) => n.uploaded_by_name).filter(Boolean))
+    );
+    if (fromNotes.length > 0) return fromNotes;
+    const subEntry = allSubjects.find((s) => s.subjectName === selectedSubject);
+    return subEntry?.teacherNames || [];
+  }, [selectedSubjectAllNotes, allSubjects, selectedSubject]);
+
+  const unitButtons = useMemo(() => {
+    if (!selectedSubject) return [];
+    const unitMap = new Map();
+    for (const n of selectedSubjectAllNotes) {
+      const norm = normalizeUnitLabel(n.unit_label) || 'Notes';
+      if (!unitMap.has(norm)) {
+        unitMap.set(norm, {
+          key: norm,
+          label: norm,
+          order: parseUnitNumber(norm),
+          count: 0,
+        });
+      }
+      unitMap.get(norm).count += 1;
+    }
+    return Array.from(unitMap.values()).sort((a, b) =>
+      a.order !== b.order ? a.order - b.order : a.label.localeCompare(b.label)
+    );
+  }, [selectedSubject, selectedSubjectAllNotes]);
+
+  const selectedSubjectVisibleNotes = useMemo(() => {
+    return selectedSubjectAllNotes.filter((n) => {
+      if (selectedUnit === 'ALL') return true;
+      const norm = normalizeUnitLabel(n.unit_label) || 'Notes';
+      return norm === selectedUnit;
+    });
+  }, [selectedSubjectAllNotes, selectedUnit]);
+
+  // Navigation Handlers
+  const handleGoRecent = () => {
+    setIsSearchPage(false);
+    setSelectedYear(null);
+    setSelectedSem(null);
+    setSelectedSubject(null);
+    setSelectedUnit('ALL');
+    scrollToTop();
+  };
+
+  const handleOpenSearchPage = () => {
+    setIsSearchPage((prev) => (prev && !searchQuery.trim() ? false : true));
+    scrollToTop();
+  };
+
+  const handleSelectYear = (year) => {
+    setIsSearchPage(false);
+    setSelectedYear(year);
+    setSelectedSem(null);
+    setSelectedSubject(null);
+    setSelectedUnit('ALL');
+    scrollToTop();
+  };
+
+  const handleSelectSem = (sem) => {
+    setIsSearchPage(false);
+    setSelectedSem(sem);
+    setSelectedSubject(null);
+    setSelectedUnit('ALL');
+    scrollToTop();
+  };
+
+  const handleSelectSubject = (subjectName, yearOverride = null, semOverride = null) => {
+    setIsSearchPage(false);
+    if (yearOverride) setSelectedYear(yearOverride);
+    if (semOverride) setSelectedSem(semOverride);
+    setSelectedSubject(subjectName);
+    setSelectedUnit('ALL');
+    scrollToTop();
+  };
+
+  const handleBackStep = () => {
+    if (isSearchPage) {
+      setIsSearchPage(false);
+      scrollToTop();
+      return;
+    }
+    if (selectedSubject) {
+      setSelectedSubject(null);
+      setSelectedUnit('ALL');
+      scrollToTop();
+      return;
+    }
+    if (selectedSem) {
+      setSelectedSem(null);
+      scrollToTop();
+      return;
+    }
+    if (selectedYear) {
+      setSelectedYear(null);
+      scrollToTop();
+    }
+  };
+
+  if (loading && !data) {
     return (
-      <div className="mu-dash-shell">
-        <DashboardHeader subtitle="Student Academic Portal" />
-        <div className="mu-spinner-wrap">Loading your academic notes...</div>
+      <div className="mu-dash-shell mu-student-float-shell">
+        <DashboardHeader subtitle="Student Academic Portal" isStudentDashboard />
+        <DashboardSkeleton variant="student" />
       </div>
     );
   }
 
-  const student = data?.student;
-  const courseInfo = data?.courseInfo;
+  const student = data?.student || authUser;
   const department = data?.department;
-  const allSubjects = data?.subjects || [];
+
+  const isHomePage = !isSearchPage && !selectedYear && !selectedSem && !selectedSubject;
+  const isYearPage = Boolean(!isSearchPage && selectedYear && !selectedSem && !selectedSubject);
+  const isSemesterPage = Boolean(!isSearchPage && selectedYear && selectedSem && !selectedSubject);
+  const isSubjectUnitsPage = Boolean(!isSearchPage && selectedSubject);
+
+  const dockLevelKey = isSearchPage
+    ? 'search-mode'
+    : isSubjectUnitsPage
+      ? `units-${selectedSubject}`
+      : selectedYear
+        ? `sem-${selectedYear}`
+        : 'home-years';
+
+  // Subject + Teacher Card with minimalistic outline icon matching teacher icon style
+  const renderSubjectCard = (sub, onClick) => (
+    <button
+      key={sub.subjectName}
+      type="button"
+      className="mu-subject-dir-card"
+      onClick={onClick}
+    >
+      <div className="mu-subject-dir-head">
+        <span className="mu-subject-dot">
+          <BookOpen size={17} strokeWidth={2} />
+        </span>
+        <div className="mu-subject-dir-title-wrap">
+          <h4 className="mu-subject-name">{sub.subjectName}</h4>
+        </div>
+        <span className="mu-unit-total-tag">
+          {sub.notes.length} {sub.notes.length === 1 ? 'Note' : 'Notes'}
+        </span>
+      </div>
+
+      <div className="mu-subject-dir-body">
+        <div className="mu-subject-units-preview">
+          {sub.unitLabels && sub.unitLabels.length > 0 ? (
+            sub.unitLabels.map((uLabel) => (
+              <span key={uLabel} className="mu-subject-unit-chip">
+                {uLabel}
+              </span>
+            ))
+          ) : (
+            <span className="mu-subject-unit-empty">No units uploaded yet</span>
+          )}
+        </div>
+
+        <div className="mu-subject-dir-foot">
+          <div className="mu-subject-dir-teacher">
+            <span className="mu-teacher-badge-icon">
+              <UserCheck size={14} strokeWidth={2.1} />
+            </span>
+            <span>
+              {sub.teacherNames.length > 0
+                ? sub.teacherNames.join(', ')
+                : 'Department Faculty'}
+            </span>
+          </div>
+          <span className="mu-subject-dir-cta">
+            <span>View Units</span>
+            <ChevronRight size={15} strokeWidth={2.2} />
+          </span>
+        </div>
+      </div>
+    </button>
+  );
+
+  // Full-Size Unit Note Card with minimalistic outline BookMarked & Teacher icons
+  const renderFullUnitCard = (note, idx, showSubjectContext = false) => {
+    const term = parseTermFromLabel(note.semester, note);
+    const unitNum = parseUnitNumber(note.unit_label);
+    const unitLabel = normalizeUnitLabel(note.unit_label) || `Unit ${idx + 1}`;
+    const shortCode = unitNum < 999 ? `U${unitNum}` : 'DOC';
+
+    return (
+      <article
+        key={note.id}
+        className="mu-unit-full-card"
+        onClick={() => setSelectedNote(note)}
+      >
+        <div className="mu-unit-full-head">
+          <div className="mu-unit-full-top-row">
+            <span className="mu-unit-full-pill">
+              <BookMarked size={14} strokeWidth={2.1} />
+              <span className="mu-unit-full-code">{shortCode}</span>
+              <span>{unitLabel}</span>
+            </span>
+            <div className="mu-unit-full-badges">
+              <span className="mu-unit-total-tag">
+                {formatCompactTermBadge(term, note.semester)}
+              </span>
+              {note.resource_url && (
+                <span className="mu-unit-ext-badge" title="External resource">
+                  <ExternalLink size={12} strokeWidth={2.1} />
+                </span>
+              )}
+            </div>
+          </div>
+
+          <h4 className="mu-unit-full-title">{note.title}</h4>
+          {showSubjectContext && note.subject_name && (
+            <div className="mu-unit-full-subject-sub">
+              <BookOpen size={12} strokeWidth={2} />
+              <span>{note.subject_name}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="mu-unit-full-body">
+          {note.summary && <p className="mu-unit-full-summary">{note.summary}</p>}
+
+          <div className="mu-unit-full-foot">
+            <div className="mu-subject-dir-teacher">
+              <span className="mu-teacher-badge-icon">
+                <UserCheck size={14} strokeWidth={2.1} />
+              </span>
+              <span>{note.uploaded_by_name || 'Faculty'}</span>
+            </div>
+            <span className="mu-unit-full-open-cta">
+              <FileText size={13} strokeWidth={2.1} />
+              <span>Open Note</span>
+              <ChevronRight size={14} strokeWidth={2.2} />
+            </span>
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const sidebarSectionTitle = isSearchPage
+    ? 'Quick Browse'
+    : isSubjectUnitsPage
+      ? 'Units'
+      : selectedYear
+        ? 'Semesters'
+        : 'Academic Years';
 
   return (
-    <div className="mu-dash-shell">
-      <DashboardHeader subtitle="Student Academic Notes Dashboard" />
+    <div className="mu-dash-shell mu-student-shell">
+      <DashboardHeader
+        subtitle="Student Academic Notes Dashboard"
+        onOpenSearch={handleOpenSearchPage}
+        isSearchActive={isSearchPage}
+        searchValue={searchQuery}
+        onSearchChange={(val) => {
+          setSearchQuery(val);
+          if (!isSearchPage) setIsSearchPage(true);
+        }}
+        onSearchFocus={() => {
+          if (!isSearchPage) setIsSearchPage(true);
+        }}
+      />
 
-      <main className="mu-dash-container">
-        {error && (
-          <div className="mu-alert mu-alert-error">
-            <AlertCircle size={18} />
-            <span>{error}</span>
-          </div>
-        )}
+      <main className="mu-dash-container mu-student-float-main">
+        <div className="mu-student-desktop-grid">
+          {/* Desktop-Only Left Sidebar (Replaces Bottom Dock on Desktop) */}
+          <aside
+            className="mu-student-sidebar mu-desktop-only"
+            aria-label="Desktop Course Navigation"
+          >
+            <div className="mu-sidebar-card">
+              <div className="mu-sidebar-head">
+                <span className="mu-sidebar-kicker">Navigation</span>
+                <span className="mu-sidebar-context">{sidebarSectionTitle}</span>
+              </div>
 
-        <NoticeBanner notices={data?.notices} />
-
-        {student && (
-          <section className="mu-hero-banner">
-            <div>
-              <span
-                style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}
-              >
-                Welcome back, Student
-              </span>
-              <h2 className="font-serif">{student.fullName}</h2>
-              <div className="mu-hero-meta">
-                <span className="mu-hero-chip">
-                  <User size={14} />
-                  MUR ID: {student.murId}
-                </span>
-                {student.rollNo && (
-                  <span className="mu-hero-chip">Roll No: {student.rollNo}</span>
+              <nav className="mu-sidebar-nav">
+                {(!isHomePage || isSearchPage) && (
+                  <button
+                    type="button"
+                    className="mu-sidebar-btn mu-sidebar-back-btn"
+                    onClick={handleBackStep}
+                  >
+                    <ArrowLeft size={15} strokeWidth={2.2} />
+                    <span>Back</span>
+                  </button>
                 )}
-                {student.courseBranchSemYear && (
-                  <span className="mu-hero-chip">
-                    <GraduationCap size={14} />
-                    {student.courseBranchSemYear}
-                  </span>
+
+                <button
+                  type="button"
+                  className={`mu-sidebar-btn ${isHomePage ? 'active' : ''}`}
+                  onClick={handleGoRecent}
+                >
+                  <Clock size={15} strokeWidth={2.1} />
+                  <span>Recent</span>
+                </button>
+
+                <div className="mu-sidebar-divider" />
+                <div className="mu-sidebar-group-label">{sidebarSectionTitle}</div>
+
+                {(isHomePage || isSearchPage) &&
+                  yearButtons.map((yb) => (
+                    <button
+                      key={yb.year}
+                      type="button"
+                      className={`mu-sidebar-btn ${
+                        yb.year === currentYear ? 'is-suggested' : ''
+                      }`}
+                      onClick={() => handleSelectYear(yb.year)}
+                    >
+                      <CalendarDays size={15} strokeWidth={2} />
+                      <span>{yb.label}</span>
+                      {yb.year === currentYear && (
+                        <span className="mu-sidebar-tag">Current</span>
+                      )}
+                    </button>
+                  ))}
+
+                {!isSearchPage &&
+                  selectedYear &&
+                  !isSubjectUnitsPage &&
+                  yearSemesterCards.map((sb) => (
+                    <button
+                      key={sb.sem}
+                      type="button"
+                      className={`mu-sidebar-btn ${
+                        selectedSem === sb.sem ? 'active' : ''
+                      }`}
+                      onClick={() => handleSelectSem(sb.sem)}
+                    >
+                      <CalendarDays size={15} strokeWidth={2} />
+                      <span>{sb.label}</span>
+                      {sb.isCurrent && (
+                        <span className="mu-sidebar-tag">Recent</span>
+                      )}
+                    </button>
+                  ))}
+
+                {isSubjectUnitsPage && (
+                  <>
+                    <button
+                      type="button"
+                      className={`mu-sidebar-btn ${
+                        selectedUnit === 'ALL' ? 'active' : ''
+                      }`}
+                      onClick={() => setSelectedUnit('ALL')}
+                    >
+                      <BookOpen size={15} strokeWidth={2} />
+                      <span>All Units</span>
+                    </button>
+                    {unitButtons.map((u) => (
+                      <button
+                        key={u.key}
+                        type="button"
+                        className={`mu-sidebar-btn ${
+                          selectedUnit === u.key ? 'active' : ''
+                        }`}
+                        onClick={() => setSelectedUnit(u.key)}
+                      >
+                        <BookMarked size={15} strokeWidth={2} />
+                        <span>{u.label}</span>
+                        <span className="mu-sidebar-count">{u.count}</span>
+                      </button>
+                    ))}
+                  </>
                 )}
-              </div>
+              </nav>
             </div>
+          </aside>
 
-            <div
-              style={{
-                background: 'rgba(255,255,255,0.16)',
-                borderRadius: '14px',
-                padding: '0.85rem 1.1rem',
-                border: '1px solid rgba(255,255,255,0.28)',
-              }}
-            >
-              <div style={{ fontSize: '0.75rem', opacity: 0.9 }}>
-                {courseInfo?.program || 'Program'} •{' '}
-                {courseInfo?.year || courseInfo?.semester || 'Current Term'}
+          <div className="mu-student-content-col" ref={contentScrollRef}>
+            <div className="mu-student-content-inner">
+              {error && (
+              <div className="mu-alert mu-alert-error">
+                <AlertCircle size={18} />
+                <span>{error}</span>
               </div>
-              {department?.facultyName && (
-                <div style={{ fontSize: '0.8rem', fontWeight: 600, opacity: 0.95, marginTop: '0.2rem' }}>
-                  {department.facultyName}
-                </div>
-              )}
-              <div style={{ fontWeight: 700, fontSize: '0.98rem', marginTop: '0.1rem' }}>
-                {department?.name || student.departmentCode}
-              </div>
-            </div>
-          </section>
-        )}
+            )}
 
-        <section className="mu-card">
-          <div className="mu-card-header">
-            <h3 className="mu-card-title">
-              <BookOpen size={19} />
-              Subjects & Notes ({totalVisibleNotes})
-            </h3>
-            <div className="mu-input-wrap" style={{ minWidth: 220, flex: '0 1 280px' }}>
-              <input
-                type="search"
-                className="mu-input mu-input-with-icon"
-                placeholder="Search subject, teacher, title..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              <Search
-                size={16}
-                style={{
-                  position: 'absolute',
-                  right: '0.8rem',
-                  color: 'var(--text-muted)',
-                  pointerEvents: 'none',
-                }}
-              />
-            </div>
-          </div>
-
-          {allSubjects.length > 0 && (
-            <div className="mu-tabs" style={{ marginBottom: '1.15rem' }}>
+            {/* DEDICATED FULL-SCREEN SEARCH PAGE */}
+        {isSearchPage && (
+          <div key="page-search" className="mu-page-view mu-search-page">
+            <div className="mu-search-page-bar mu-mobile-only">
               <button
                 type="button"
-                className={`mu-tab ${selectedSubject === 'ALL' ? 'active' : ''}`}
-                onClick={() => setSelectedSubject('ALL')}
+                className="mu-crumb-back-btn"
+                onClick={handleBackStep}
+                aria-label="Close search"
               >
-                All Subjects ({data?.notes?.length || 0})
+                <ArrowLeft size={16} strokeWidth={2.3} />
               </button>
-              {allSubjects.map((sub) => (
+              <div className="mu-search-page-input-wrap">
+                <Search size={17} strokeWidth={2.1} className="mu-search-page-icon" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  className="mu-search-page-input"
+                  placeholder="Search any subject, note, unit, or teacher..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="mu-search-clear-btn"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setSearchQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={15} strokeWidth={2.2} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {searchQuery.trim() && globalSearchResult.isFuzzyFallback && (
+              <div className="mu-search-hint-tag">
+                Showing closest related subjects and notes for "{searchQuery.trim()}"
+              </div>
+            )}
+
+            {globalSearchResult.subjects.length === 0 &&
+            globalSearchResult.notes.length === 0 ? (
+              <div className="mu-empty-state">
+                <BookOpen size={26} strokeWidth={1.8} />
+                <h4>No notes available yet</h4>
+                <p>No published subjects or notes were found in your course.</p>
+              </div>
+            ) : (
+              <div className="mu-search-results-stack">
+                {globalSearchResult.subjects.length > 0 && (
+                  <section className="mu-page-section">
+                    <div className="mu-term-section-head">
+                      <span className="mu-term-section-title is-current">
+                        {searchQuery.trim() ? 'Matching Subjects' : 'All Course Subjects'}
+                      </span>
+                      <span className="mu-term-section-line" />
+                      <span className="mu-term-section-badge">
+                        {globalSearchResult.subjects.length}{' '}
+                        {globalSearchResult.subjects.length === 1 ? 'Subject' : 'Subjects'}
+                      </span>
+                    </div>
+
+                    <div className="mu-subject-dir-grid">
+                      {globalSearchResult.subjects.map((sub) =>
+                        renderSubjectCard(sub, () =>
+                          handleSelectSubject(
+                            sub.subjectName,
+                            sub.targetYear || currentYear,
+                            sub.targetSem || currentSem
+                          )
+                        )
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {globalSearchResult.notes.length > 0 && (
+                  <section className="mu-page-section">
+                    <div className="mu-term-section-head">
+                      <span className="mu-term-section-title">
+                        {searchQuery.trim() ? 'Related Notes' : 'Recent Notes'}
+                      </span>
+                      <span className="mu-term-section-line" />
+                      <span className="mu-term-section-badge">
+                        {globalSearchResult.notes.length}{' '}
+                        {globalSearchResult.notes.length === 1 ? 'Note' : 'Notes'}
+                      </span>
+                    </div>
+
+                    <div className="mu-unit-cards-grid">
+                      {globalSearchResult.notes.map((note, idx) =>
+                        renderFullUnitCard(note, idx, true)
+                      )}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PAGE 1: RECENT / HOME PAGE */}
+        {isHomePage && (
+          <div key="page-home" className="mu-page-view">
+            {student && (
+              <section className="mu-hero-banner">
+                <div className="mu-flower-rain" aria-hidden="true">
+                  {HERO_FLOWERS.map((fl) => (
+                    <span
+                      key={fl.id}
+                      className="mu-flower-item"
+                      style={{
+                        left: fl.left,
+                        animationDelay: fl.delay,
+                        animationDuration: fl.duration,
+                        '--mu-drift': fl.drift,
+                      }}
+                    >
+                      <Flower2 size={fl.size} />
+                    </span>
+                  ))}
+                </div>
+
+                <div className="mu-hero-left">
+                  <div className="mu-hero-eyebrow">Student Academic Profile</div>
+                  <h2>{student.fullName}</h2>
+                  <div className="mu-hero-meta">
+                    <span className="mu-hero-chip">
+                      <User size={12} strokeWidth={2.2} />
+                      {student.murId}
+                    </span>
+                    {student.rollNo && (
+                      <span className="mu-hero-chip">Roll: {student.rollNo}</span>
+                    )}
+                    {student.courseBranchSemYear && (
+                      <span className="mu-hero-chip">
+                        <GraduationCap size={13} strokeWidth={2.1} />
+                        {student.courseBranchSemYear}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mu-hero-dept-card">
+                  <div className="mu-hero-dept-program">
+                    {courseInfo?.program || 'Program'} •{' '}
+                    {courseInfo?.year || courseInfo?.semester || 'Current Term'}
+                  </div>
+                  {department?.facultyName && (
+                    <div className="mu-hero-dept-faculty">
+                      {department.facultyName}
+                    </div>
+                  )}
+                  <div className="mu-hero-dept-name">
+                    {department?.name || student.departmentCode}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            <NoticeBanner notices={data?.notices} />
+
+            <div className="mu-page-section">
+              <div className="mu-term-section-head">
+                <span className="mu-term-section-title is-current">
+                  {getOrdinalYear(homeSemInfo.year)} • Semester {homeSemInfo.sem} • Recent
+                </span>
+                <span className="mu-term-section-line" />
+                <span className="mu-term-section-badge">
+                  {homeSubjectList.length}{' '}
+                  {homeSubjectList.length === 1 ? 'Subject' : 'Subjects'}
+                </span>
+              </div>
+
+              {homeSubjectList.length === 0 ? (
+                <div className="mu-empty-state">
+                  <BookOpen size={26} strokeWidth={1.8} />
+                  <h4>No recent subjects yet</h4>
+                  <p>Choose your Year below to browse all semesters and subjects.</p>
+                </div>
+              ) : (
+                <div className="mu-subject-dir-grid">
+                  {homeSubjectList.map((sub) =>
+                    renderSubjectCard(sub, () =>
+                      handleSelectSubject(
+                        sub.subjectName,
+                        homeSemInfo.year,
+                        homeSemInfo.sem
+                      )
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PAGE 2: INDEPENDENT YEAR PAGE */}
+        {isYearPage && (
+          <div key={`page-year-${selectedYear}`} className="mu-page-view">
+            <div className="mu-page-hero-strip mu-slim-head-card">
+              <div className="mu-slim-head-top">
                 <button
-                  key={sub.subjectName}
                   type="button"
-                  className={`mu-tab ${
-                    selectedSubject === sub.subjectName ? 'active' : ''
-                  }`}
-                  onClick={() => setSelectedSubject(sub.subjectName)}
+                  className="mu-page-back-pill"
+                  onClick={handleBackStep}
+                  aria-label="Back to Recent"
                 >
-                  {sub.subjectName} ({sub.noteCount})
+                  <ArrowLeft size={16} strokeWidth={2.3} />
+                </button>
+                <div className="mu-slim-head-title-wrap">
+                  <h2>{getOrdinalYear(selectedYear)}</h2>
+                </div>
+                <span className="mu-slim-head-term">
+                  {courseInfo?.program || 'Course'}
+                </span>
+              </div>
+            </div>
+
+            <div className="mu-semester-pick-grid">
+              {yearSemesterCards.map((sc) => (
+                <button
+                  key={sc.sem}
+                  type="button"
+                  className="mu-subject-dir-card mu-semester-pick-card"
+                  onClick={() => handleSelectSem(sc.sem)}
+                >
+                  <div className="mu-subject-dir-head">
+                    <span className="mu-subject-dot">
+                      <CalendarDays size={17} strokeWidth={2} />
+                    </span>
+                    <div className="mu-subject-dir-title-wrap">
+                      <h4 className="mu-subject-name">{sc.label}</h4>
+                    </div>
+                    {sc.isCurrent && (
+                      <span className="mu-current-pill-tag">Recent</span>
+                    )}
+                  </div>
+                  <div className="mu-subject-dir-body">
+                    <div className="mu-subject-dir-foot">
+                      <div className="mu-subject-dir-teacher">
+                        <span className="mu-teacher-badge-icon">
+                          <BookOpen size={14} strokeWidth={2.1} />
+                        </span>
+                        <span>
+                          {sc.subjectCount}{' '}
+                          {sc.subjectCount === 1 ? 'Subject' : 'Subjects'} •{' '}
+                          {sc.noteCount} {sc.noteCount === 1 ? 'Note' : 'Notes'}
+                        </span>
+                      </div>
+                      <span className="mu-subject-dir-cta">
+                        <span>Open</span>
+                        <ChevronRight size={15} strokeWidth={2.2} />
+                      </span>
+                    </div>
+                  </div>
                 </button>
               ))}
             </div>
-          )}
+          </div>
+        )}
 
-          {filteredSubjects.length === 0 ? (
-            <div className="mu-alert mu-alert-info">
-              <span>
-                No published notes found for{' '}
-                <strong>
-                  {student?.courseBranchSemYear || 'your current year'}
-                </strong>
-                . Please check back soon or contact your faculty.
-              </span>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
-              {filteredSubjects.map((subjectGroup) => (
-                <div
-                  key={subjectGroup.subjectName}
-                  style={{
-                    background: 'var(--surface-soft)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-md)',
-                    padding: '1rem 1.15rem',
-                  }}
+        {/* PAGE 3: INDEPENDENT SEMESTER SUBJECTS PAGE */}
+        {isSemesterPage && (
+          <div key={`page-sem-${selectedSem}`} className="mu-page-view">
+            <div className="mu-page-hero-strip mu-slim-head-card">
+              <div className="mu-slim-head-top">
+                <button
+                  type="button"
+                  className="mu-page-back-pill"
+                  onClick={handleBackStep}
+                  aria-label="Back to Year"
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '0.6rem',
-                      marginBottom: '0.85rem',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div>
-                      <h4
-                        style={{
-                          margin: 0,
-                          fontSize: '1.04rem',
-                          color: 'var(--magenta-800)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.45rem',
-                        }}
-                      >
-                        <Layers size={16} />
-                        {subjectGroup.subjectName}
-                      </h4>
-                      {subjectGroup.teacherNames?.length > 0 && (
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.35rem',
-                            fontSize: '0.8rem',
-                            color: 'var(--magenta-600)',
-                            fontWeight: 600,
-                            marginTop: '0.2rem',
-                          }}
-                        >
-                          <UserCheck size={13} />
-                          Faculty: {subjectGroup.teacherNames.join(', ')}
-                        </div>
-                      )}
-                    </div>
-                    <span className="mu-badge">
-                      {subjectGroup.notes.length}{' '}
-                      {subjectGroup.notes.length === 1 ? 'Note' : 'Notes'}
-                    </span>
-                  </div>
-
-                  {subjectGroup.notes.length === 0 ? (
-                    <div
-                      style={{
-                        fontSize: '0.84rem',
-                        color: 'var(--text-muted)',
-                        padding: '0.4rem 0',
-                      }}
-                    >
-                      Subject registered by faculty — notes will appear here once uploaded.
-                    </div>
-                  ) : (
-                    <div className="mu-notes-grid">
-                      {subjectGroup.notes.map((note) => (
-                        <article key={note.id} className="mu-note-card">
-                          <div>
-                            <div
-                              style={{
-                                display: 'flex',
-                                gap: '0.35rem',
-                                flexWrap: 'wrap',
-                                marginBottom: '0.45rem',
-                              }}
-                            >
-                              <span className="mu-badge">
-                                {note.course_filter}
-                              </span>
-                              {note.semester && (
-                                <span className="mu-badge">{note.semester}</span>
-                              )}
-                              {note.unit_label && (
-                                <span className="mu-badge">
-                                  {note.unit_label}
-                                </span>
-                              )}
-                            </div>
-                            <h5
-                              style={{
-                                margin: '0 0 0.25rem',
-                                color: 'var(--magenta-800)',
-                                fontSize: '0.96rem',
-                                lineHeight: 1.3,
-                              }}
-                            >
-                              {note.title}
-                            </h5>
-                            {note.summary && (
-                              <p
-                                style={{
-                                  margin: 0,
-                                  fontSize: '0.82rem',
-                                  color: 'var(--text-muted)',
-                                  display: '-webkit-box',
-                                  WebkitLineClamp: 2,
-                                  WebkitBoxOrient: 'vertical',
-                                  overflow: 'hidden',
-                                }}
-                              >
-                                {note.summary}
-                              </p>
-                            )}
-                          </div>
-
-                          <div
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              paddingTop: '0.55rem',
-                              borderTop: '1px solid var(--surface-soft)',
-                              gap: '0.45rem',
-                            }}
-                          >
-                            <span
-                              style={{
-                                fontSize: '0.75rem',
-                                color: 'var(--text-muted)',
-                                fontWeight: 600,
-                              }}
-                            >
-                              {note.uploaded_by_name}
-                            </span>
-                            <button
-                              type="button"
-                              className="mu-btn mu-btn-primary mu-btn-sm"
-                              onClick={() => setSelectedNote(note)}
-                            >
-                              <FileText size={13} />
-                              Open Note
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  )}
+                  <ArrowLeft size={16} strokeWidth={2.3} />
+                </button>
+                <div className="mu-slim-head-title-wrap">
+                  <h2>Semester {selectedSem}</h2>
                 </div>
-              ))}
+                <span className="mu-slim-head-term">
+                  {getOrdinalYear(selectedYear)} • Sem {selectedSem}
+                </span>
+              </div>
+              <div className="mu-slim-head-bottom">
+                <span className="mu-slim-teacher-chip">
+                  <BookOpen size={13} strokeWidth={2.1} />
+                  <span>
+                    {semesterSubjectList.length}{' '}
+                    {semesterSubjectList.length === 1 ? 'Subject' : 'Subjects'}
+                  </span>
+                </span>
+              </div>
             </div>
-          )}
-        </section>
+
+            {semesterSubjectList.length === 0 ? (
+              <div className="mu-empty-state">
+                <BookOpen size={26} strokeWidth={1.8} />
+                <h4>No subjects found for Semester {selectedSem}</h4>
+                <p>
+                  No published subjects or notes are available in Semester{' '}
+                  {selectedSem} yet.
+                </p>
+              </div>
+            ) : (
+              <div className="mu-subject-dir-grid">
+                {semesterSubjectList.map((sub) =>
+                  renderSubjectCard(sub, () => handleSelectSubject(sub.subjectName))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PAGE 4: INDEPENDENT SUBJECT UNITS PAGE */}
+        {isSubjectUnitsPage && (
+          <div key={`page-sub-${selectedSubject}`} className="mu-page-view">
+            <div className="mu-page-hero-strip mu-slim-head-card">
+              <div className="mu-slim-head-top">
+                <button
+                  type="button"
+                  className="mu-page-back-pill"
+                  onClick={handleBackStep}
+                  aria-label="Back to Subjects"
+                >
+                  <ArrowLeft size={16} strokeWidth={2.3} />
+                </button>
+                <div className="mu-slim-head-title-wrap">
+                  <h2>{selectedSubject}</h2>
+                </div>
+                <span className="mu-slim-head-term">
+                  {getOrdinalYear(selectedYear)} • Sem {selectedSem}
+                </span>
+              </div>
+
+              <div className="mu-slim-head-bottom">
+                <span className="mu-slim-teacher-chip">
+                  <UserCheck size={13} strokeWidth={2.1} />
+                  <span>
+                    {selectedSubjectTeachers.length > 0
+                      ? selectedSubjectTeachers.join(', ')
+                      : 'Department Faculty'}
+                  </span>
+                </span>
+
+                <span className="mu-unit-total-tag">
+                  {selectedSubjectVisibleNotes.length}{' '}
+                  {selectedSubjectVisibleNotes.length === 1 ? 'Note' : 'Notes'}
+                </span>
+              </div>
+            </div>
+
+            {selectedSubjectVisibleNotes.length === 0 ? (
+              <div className="mu-empty-state">
+                <BookOpen size={26} strokeWidth={1.8} />
+                <h4>No notes uploaded yet</h4>
+                <p>No notes match your selection inside {selectedSubject}.</p>
+              </div>
+            ) : (
+              <div className="mu-unit-cards-grid">
+                {selectedSubjectVisibleNotes.map((note, idx) =>
+                  renderFullUnitCard(note, idx)
+                )}
+              </div>
+            )}
+          </div>
+        )}
+            </div>
+          </div>
+        </div>
       </main>
+
+      {/* Morphing Bottom Floating Pill Dock (Mobile Only) */}
+      <div className="mu-float-dock-wrap mu-mobile-only">
+        <nav
+          key={dockLevelKey}
+          className="mu-float-dock"
+          aria-label="Student Floating Navigation"
+        >
+          {(!isHomePage || isSearchPage) && (
+            <button
+              type="button"
+              className="mu-float-btn mu-float-back-btn"
+              onClick={handleBackStep}
+              aria-label="Go back one step"
+              title="Back"
+            >
+              <ArrowLeft size={15} strokeWidth={2.3} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`mu-float-btn mu-float-home-btn ${isHomePage ? 'active' : ''}`}
+            onClick={handleGoRecent}
+          >
+            <Clock size={14} strokeWidth={2.2} />
+            <span>Recent</span>
+          </button>
+
+          {isHomePage &&
+            yearButtons.map((yb) => (
+              <button
+                key={yb.year}
+                type="button"
+                className={`mu-float-btn ${
+                  yb.year === currentYear ? 'is-suggested' : ''
+                }`}
+                onClick={() => handleSelectYear(yb.year)}
+              >
+                {yb.label}
+              </button>
+            ))}
+
+          {!isSearchPage &&
+            selectedYear &&
+            !isSubjectUnitsPage &&
+            yearSemesterCards.map((sb) => (
+              <button
+                key={sb.sem}
+                type="button"
+                className={`mu-float-btn ${
+                  selectedSem === sb.sem ? 'active' : ''
+                }`}
+                onClick={() => handleSelectSem(sb.sem)}
+              >
+                {sb.label}
+              </button>
+            ))}
+
+          {isSubjectUnitsPage && (
+            <>
+              <button
+                type="button"
+                className={`mu-float-btn ${
+                  selectedUnit === 'ALL' ? 'active' : ''
+                }`}
+                onClick={() => setSelectedUnit('ALL')}
+              >
+                All Units
+              </button>
+              {unitButtons.map((u) => (
+                <button
+                  key={u.key}
+                  type="button"
+                  className={`mu-float-btn ${
+                    selectedUnit === u.key ? 'active' : ''
+                  }`}
+                  onClick={() => setSelectedUnit(u.key)}
+                >
+                  {u.label}
+                </button>
+              ))}
+            </>
+          )}
+        </nav>
+      </div>
 
       <NoteViewerModal
         note={selectedNote}

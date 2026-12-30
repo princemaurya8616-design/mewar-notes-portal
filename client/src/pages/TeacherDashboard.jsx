@@ -15,6 +15,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
+import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NoticeBanner from '../components/NoticeBanner.jsx';
 import { apiRequest } from '../services/api.js';
@@ -317,7 +318,7 @@ export default function TeacherDashboard() {
     return (
       <div className="mu-dash-shell">
         <DashboardHeader subtitle="Faculty Teaching Portal" />
-        <div className="mu-spinner-wrap">Loading Teacher Dashboard...</div>
+        <DashboardSkeleton variant="staff" />
       </div>
     );
   }

@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
+import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoticeBanner from '../components/NoticeBanner.jsx';
 import { apiRequest } from '../services/api.js';
 
@@ -132,7 +133,7 @@ export default function HodDashboard() {
     return (
       <div className="mu-dash-shell">
         <DashboardHeader subtitle="HOD Department Console" />
-        <div className="mu-spinner-wrap">Loading HOD Dashboard...</div>
+        <DashboardSkeleton variant="staff" />
       </div>
     );
   }

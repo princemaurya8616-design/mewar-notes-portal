@@ -1,9 +1,10 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import MewarLoaderScreen from './MewarLoaderScreen.jsx';
 
 /**
- * Enforces route protection by verifying server-authenticated session state.
+ * Enforces route protection using server-authenticated session state.
  * Never trusts client-side URL tampering or mismatched roles.
  */
 export default function ProtectedRoute({
@@ -11,18 +12,14 @@ export default function ProtectedRoute({
   allowedRoles = [],
   children,
 }) {
-  const { loading, authenticated, userType, user, refreshSession } = useAuth();
-
-  // Re-verify session with backend when entering a protected route
-  useEffect(() => {
-    refreshSession();
-  }, [refreshSession]);
+  const { loading, authenticated, userType, user } = useAuth();
 
   if (loading) {
     return (
-      <div className="mu-spinner-wrap">
-        <span>Verifying authenticated session...</span>
-      </div>
+      <MewarLoaderScreen
+        title="Aapka data search ho raha hai..."
+        subtitle="Mewar University session verify ho raha hai"
+      />
     );
   }
 

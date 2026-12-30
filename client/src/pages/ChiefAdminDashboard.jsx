@@ -20,6 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
+import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import { apiRequest } from '../services/api.js';
 
 const UNIVERSITY_FACULTIES = [
@@ -522,7 +523,7 @@ export default function ChiefAdminDashboard() {
     return (
       <div className="mu-dash-shell">
         <DashboardHeader subtitle="Chief Admin Control Center" />
-        <div className="mu-spinner-wrap">Loading Chief Admin Dashboard...</div>
+        <DashboardSkeleton variant="staff" />
       </div>
     );
   }

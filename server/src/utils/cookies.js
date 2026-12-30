@@ -8,10 +8,8 @@ export const COOKIE_NAMES = {
 
 function baseCookieOptions(res) {
   const req = res?.req;
-  const isHttps =
-    Boolean(req?.secure) ||
-    req?.headers?.['x-forwarded-proto'] === 'https' ||
-    env.isProduction;
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = Boolean(req?.secure) || forwardedProto.includes('https');
   return {
     httpOnly: true,
     sameSite: isHttps ? 'none' : 'lax',
@@ -47,7 +45,7 @@ export function setStudentSessionCookie(res, token) {
   const opts = baseCookieOptions(res);
   res.cookie(COOKIE_NAMES.studentSession, token, {
     ...opts,
-    maxAge: 4 * 60 * 60 * 1000,
+    maxAge: 24 * 60 * 60 * 1000,
   });
 
   // Clear any staff session cookies so sessions never overlap
