@@ -6,6 +6,7 @@ import {
   supabaseAnon,
 } from '../config/supabase.js';
 import { COOKIE_NAMES, setStaffSessionCookies } from '../utils/cookies.js';
+import { fetchStaffProfileWithCompat } from '../utils/schemaCompat.js';
 
 export function getStaffRedirectPath(role) {
   switch (role) {
@@ -26,6 +27,7 @@ export function sanitizeStaffProfile(profile) {
     loginId: profile.login_id,
     displayName: profile.display_name,
     role: profile.role,
+    isTeacher: Boolean(profile.is_teacher),
     status: profile.status,
     departmentCode: profile.department_code,
     createdAt: profile.created_at,
@@ -44,16 +46,33 @@ export function sanitizeStudentProfile(student) {
   };
 }
 
+export function parseCookieHeader(cookieHeader = '') {
+  const out = {};
+  for (const part of String(cookieHeader || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
+  }
+  return out;
+}
+
 /**
  * Verifies the staff Supabase Auth JWT (with automatic refresh token rotation)
  * and loads the authoritative role & status from public.staff_profiles.
  */
 export async function resolveStaffSession(req, res) {
-  const bearer = req.headers.authorization?.startsWith('Bearer ')
+  const cookies = req.cookies || parseCookieHeader(req.headers?.cookie);
+  const bearer = req.headers?.authorization?.startsWith('Bearer ')
     ? req.headers.authorization.slice(7).trim()
     : null;
-  let accessToken = req.cookies?.[COOKIE_NAMES.staffAccess] || bearer || null;
-  const refreshToken = req.cookies?.[COOKIE_NAMES.staffRefresh] || null;
+  let accessToken = cookies[COOKIE_NAMES.staffAccess] || bearer || null;
+  const refreshToken = cookies[COOKIE_NAMES.staffRefresh] || null;
 
   let authUser = null;
 
@@ -81,13 +100,13 @@ export async function resolveStaffSession(req, res) {
     return null;
   }
 
-  const { data: profile, error: profileErr } = await supabaseAdmin
-    .from('staff_profiles')
-    .select(
-      'id, auth_user_id, login_id, display_name, role, status, department_code, created_at'
-    )
-    .eq('auth_user_id', authUser.id)
-    .maybeSingle();
+  const { data: profile, error: profileErr } =
+    await fetchStaffProfileWithCompat({
+      client: supabaseAdmin,
+      column: 'auth_user_id',
+      value: authUser.id,
+      authUser,
+    });
 
   if (profileErr || !profile || profile.status !== 'active') {
     return null;
@@ -104,7 +123,8 @@ export async function resolveStaffSession(req, res) {
  * Verifies the signed HttpOnly student session cookie against public.students.
  */
 export async function resolveStudentSession(req) {
-  const token = req.cookies?.[COOKIE_NAMES.studentSession];
+  const cookies = req.cookies || parseCookieHeader(req.headers?.cookie);
+  const token = cookies[COOKIE_NAMES.studentSession];
   if (!token) return null;
 
   try {
@@ -130,6 +150,41 @@ export async function resolveStudentSession(req) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolves either an authenticated staff member or an authenticated student
+ * from Express req OR a raw Node HTTP upgrade req.
+ */
+export async function resolvePortalActor(req, res = null) {
+  const staffSession = await resolveStaffSession(req, res);
+  if (staffSession?.profile) {
+    return {
+      userType: 'staff',
+      staff: staffSession.profile,
+      accessToken: staffSession.accessToken,
+      id: staffSession.profile.id,
+      role: staffSession.profile.role,
+      isTeacher: Boolean(staffSession.profile.is_teacher),
+      displayName: staffSession.profile.display_name,
+      departmentCode: staffSession.profile.department_code || null,
+    };
+  }
+
+  const student = await resolveStudentSession(req);
+  if (student) {
+    return {
+      userType: 'student',
+      student,
+      id: student.id,
+      role: 'student',
+      isTeacher: false,
+      displayName: student.full_name,
+      departmentCode: student.department_code || 'GEN',
+    };
+  }
+
+  return null;
 }
 
 /**

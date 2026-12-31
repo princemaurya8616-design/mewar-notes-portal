@@ -17,6 +17,10 @@ import {
   setStaffSessionCookies,
   setStudentSessionCookie,
 } from '../utils/cookies.js';
+import {
+  applySelfTeacherFallback,
+  fetchStaffProfileWithCompat,
+} from '../utils/schemaCompat.js';
 
 const router = express.Router();
 
@@ -116,13 +120,12 @@ router.post('/staff-login', loginLimiter, async (req, res) => {
       });
     }
 
-    const { data: staff, error: lookupErr } = await supabaseAdmin
-      .from('staff_profiles')
-      .select(
-        'id, auth_user_id, login_id, auth_email, display_name, role, status, department_code, created_at'
-      )
-      .eq('login_id', loginId)
-      .maybeSingle();
+    const { data: staff, error: lookupErr } =
+      await fetchStaffProfileWithCompat({
+        client: supabaseAdmin,
+        column: 'login_id',
+        value: loginId,
+      });
 
     if (lookupErr) {
       if (lookupErr.code === 'PGRST205') {
@@ -176,7 +179,7 @@ router.post('/staff-login', loginLimiter, async (req, res) => {
     });
 
     return res.json({
-      user: sanitizeStaffProfile(staff),
+      user: sanitizeStaffProfile(applySelfTeacherFallback(staff, authData.user)),
       redirectTo: getStaffRedirectPath(staff.role),
     });
   } catch (err) {
@@ -207,16 +210,14 @@ router.post('/refresh', async (req, res) => {
       return res.status(401).json({ error: 'Session expired. Please log in again.' });
     }
 
-    const { data: staff } = await supabaseAdmin
-      .from('staff_profiles')
-      .select(
-        'id, auth_user_id, login_id, display_name, role, status, department_code, created_at'
-      )
-      .eq('auth_user_id', data.user.id)
-      .eq('status', 'active')
-      .maybeSingle();
+    const { data: staff } = await fetchStaffProfileWithCompat({
+      client: supabaseAdmin,
+      column: 'auth_user_id',
+      value: data.user.id,
+      authUser: data.user,
+    });
 
-    if (!staff) {
+    if (!staff || staff.status !== 'active') {
       clearAllAuthCookies(res);
       return res.status(403).json({ error: 'Account inactive or unauthorized.' });
     }

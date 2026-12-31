@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
@@ -7,9 +8,11 @@ import express from 'express';
 import helmet from 'helmet';
 import { env, validateEnv } from './config/env.js';
 import { getMockStorageFile, saveMockStorageFile } from './config/mockSupabase.js';
+import { attachRealtimeServer } from './realtime/messageHub.js';
 import authRoutes from './routes/auth.js';
 import chiefAdminRoutes from './routes/chiefAdmin.js';
 import hodRoutes from './routes/hod.js';
+import messageRoutes from './routes/messages.js';
 import studentRoutes from './routes/student.js';
 import teacherRoutes from './routes/teacher.js';
 
@@ -108,6 +111,7 @@ app.use('/api/student', studentRoutes);
 app.use('/api/chief-admin', chiefAdminRoutes);
 app.use('/api/hod', hodRoutes);
 app.use('/api/teacher', teacherRoutes);
+app.use('/api/messages', messageRoutes);
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API route not found.' });
@@ -121,9 +125,11 @@ if (fs.existsSync(clientDistDir)) {
 }
 
 if (!process.env.VERCEL) {
-  app.listen(env.port, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  attachRealtimeServer(httpServer);
+  httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(
-      `[Mewar Notes Portal API] Listening on http://0.0.0.0:${env.port}`
+      `[Mewar Notes Portal API] Listening on http://0.0.0.0:${env.port} (HTTP + WS /ws/messages)`
     );
   });
 }

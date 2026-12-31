@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Megaphone } from 'lucide-react';
+import { AlertTriangle, Clock, Megaphone, Trash2 } from 'lucide-react';
 
 function formatRemaining(ms) {
   if (ms <= 0) return null;
@@ -14,7 +14,11 @@ function formatRemaining(ms) {
   return `${mins}m ${secs}s`;
 }
 
-export default function NoticeBanner({ notices = [] }) {
+export default function NoticeBanner({
+  notices = [],
+  onDeleteNotice,
+  canDeletePredicate,
+}) {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -23,95 +27,90 @@ export default function NoticeBanner({ notices = [] }) {
     return () => clearInterval(timer);
   }, [notices.length]);
 
-  const activeNotices = (notices || []).filter(
-    (n) => new Date(n.expires_at).getTime() > now
-  );
+  const activeNotices = (notices || [])
+    .filter((n) => new Date(n.expires_at).getTime() > now)
+    .sort((a, b) => {
+      if (Boolean(b.is_emergency) !== Boolean(a.is_emergency)) {
+        return b.is_emergency ? 1 : -1;
+      }
+      return (
+        new Date(b.created_at || 0).getTime() -
+        new Date(a.created_at || 0).getTime()
+      );
+    });
 
   if (activeNotices.length === 0) return null;
 
   return (
     <section
-      aria-label="Official University Notices"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.65rem',
-        marginBottom: '1.25rem',
-      }}
+      className="mu-notice-stack"
+      aria-label="Official Department and University Notices"
     >
       {activeNotices.map((notice) => {
         const remaining = formatRemaining(
           new Date(notice.expires_at).getTime() - now
         );
+        const isEmergency = Boolean(notice.is_emergency);
+        const showDelete =
+          typeof onDeleteNotice === 'function' &&
+          (!canDeletePredicate || canDeletePredicate(notice));
+
         return (
           <div
             key={notice.id}
-            style={{
-              background:
-                'linear-gradient(135deg, #fdf2f8 0%, #fae8ff 100%)',
-              border: '1.5px solid var(--border-strong)',
-              borderLeft: '5px solid var(--rose-600)',
-              borderRadius: '14px',
-              padding: '0.9rem 1.15rem',
-              boxShadow: 'var(--shadow-sm)',
-            }}
+            className={`mu-notice-card ${isEmergency ? 'is-emergency' : ''}`}
           >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '0.6rem',
-                flexWrap: 'wrap',
-                marginBottom: '0.35rem',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  fontWeight: 700,
-                  color: 'var(--magenta-800)',
-                  fontSize: '0.96rem',
-                }}
-              >
-                <Megaphone size={17} style={{ color: 'var(--rose-600)' }} />
-                <span>{notice.title}</span>
+            <div className="mu-notice-top">
+              <div className="mu-notice-title-wrap">
+                {isEmergency ? (
+                  <AlertTriangle size={18} className="mu-notice-icon-emergency" />
+                ) : (
+                  <Megaphone size={17} className="mu-notice-icon-normal" />
+                )}
+                <span className="mu-notice-title">{notice.title}</span>
               </div>
 
-              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              <div className="mu-notice-badges">
+                {isEmergency && (
+                  <span className="mu-badge mu-badge-emergency">EMERGENCY</span>
+                )}
+                <span className="mu-badge">
+                  {notice.department_code
+                    ? `Dept • ${notice.department_code}`
+                    : 'Campus-Wide'}
+                </span>
                 <span className="mu-badge">
                   {notice.audience === 'teachers_only'
-                    ? 'Faculty / Staff Only'
-                    : 'Students & Faculty'}
+                    ? 'Teachers Only'
+                    : 'Teachers & Students'}
                 </span>
                 {remaining && (
-                  <span
-                    className="mu-badge"
-                    style={{
-                      background: '#fff1f2',
-                      color: '#9f1239',
-                      borderColor: '#fecdd3',
-                      gap: '0.3rem',
-                    }}
-                  >
+                  <span className="mu-badge mu-badge-timer">
                     <Clock size={12} />
                     {remaining} left
                   </span>
                 )}
+                {showDelete && (
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-danger mu-btn-sm"
+                    onClick={() => onDeleteNotice(notice.id)}
+                    aria-label={`Delete notice ${notice.title}`}
+                    title="Delete Notice"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
               </div>
             </div>
 
-            <p
-              style={{
-                margin: 0,
-                fontSize: '0.88rem',
-                color: 'var(--text-main)',
-              }}
-            >
-              {notice.message}
-            </p>
+            <p className="mu-notice-body">{notice.message}</p>
+
+            {notice.created_by_name && (
+              <div className="mu-notice-author">
+                Issued by {notice.created_by_name}
+              </div>
+            )}
           </div>
         );
       })}

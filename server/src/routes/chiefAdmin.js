@@ -3,8 +3,18 @@ import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireStaffAuth, sanitizeStaffProfile } from '../middleware/auth.js';
+import {
+  broadcastNoticeCreated,
+  broadcastNoticeDeleted,
+} from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
 import { deriveDepartmentCode } from '../utils/courseParser.js';
+import {
+  deleteNoticeWithCompat,
+  fetchNoticesWithCompat,
+  fetchStaffListWithCompat,
+  insertNoticeWithCompat,
+} from '../utils/schemaCompat.js';
 import { provisionStaffAccount } from '../utils/staffProvisioning.js';
 
 const router = express.Router();
@@ -49,12 +59,12 @@ router.get('/overview', async (req, res) => {
       req.supabaseUser
         .from('academic_notes')
         .select('id', { count: 'exact', head: true }),
-      req.supabaseUser
-        .from('staff_profiles')
-        .select(
-          'id, login_id, display_name, role, status, department_code, created_at'
-        )
-        .order('created_at', { ascending: false }),
+      fetchStaffListWithCompat((cols) =>
+        req.supabaseUser
+          .from('staff_profiles')
+          .select(cols)
+          .order('created_at', { ascending: false })
+      ),
       req.supabaseUser
         .from('departments')
         .select('code, name, description')
@@ -66,12 +76,11 @@ router.get('/overview', async (req, res) => {
         )
         .order('created_at', { ascending: false })
         .limit(25),
-      req.supabaseUser
-        .from('notices')
-        .select(
-          'id, title, message, audience, expires_at, is_active, created_by_name, created_at'
-        )
-        .order('created_at', { ascending: false }),
+      fetchNoticesWithCompat({
+        client: req.supabaseUser,
+        onlyActive: false,
+        includeChiefAll: true,
+      }),
     ]);
 
     if (staffErr) throw staffErr;
@@ -904,6 +913,10 @@ router.post('/notices', async (req, res) => {
     const title = String(req.body?.title || '').trim();
     const message = String(req.body?.message || '').trim();
     const audience = String(req.body?.audience || 'both').trim().toLowerCase();
+    const departmentCode = req.body?.departmentCode
+      ? String(req.body.departmentCode).trim().toUpperCase()
+      : null;
+    const isEmergency = Boolean(req.body?.isEmergency);
     const durationHours = Number(req.body?.durationHours || 24);
     const customExpiresAt = req.body?.expiresAt
       ? new Date(req.body.expiresAt)
@@ -933,32 +946,39 @@ router.post('/notices', async (req, res) => {
         .json({ error: 'Notice expiration time must be in the future.' });
     }
 
-    const { data: notice, error } = await req.supabaseUser
-      .from('notices')
-      .insert({
+    const { data: notice, error } = await insertNoticeWithCompat({
+      client: req.supabaseUser,
+      payload: {
         title,
         message,
         audience,
+        department_code: departmentCode,
+        is_emergency: isEmergency,
         expires_at: expiresAtDate.toISOString(),
         is_active: true,
         created_by: req.staff.id,
         created_by_name: req.staff.display_name,
-      })
-      .select(
-        'id, title, message, audience, expires_at, is_active, created_by_name, created_at'
-      )
-      .single();
+      },
+    });
 
     if (error) throw error;
+
+    broadcastNoticeCreated(notice);
 
     await recordAuditLog({
       actorStaffId: req.staff.id,
       actorLoginId: req.staff.login_id,
       actorRole: req.staff.role,
-      action: 'PUBLISH_NOTICE',
+      action: isEmergency ? 'PUBLISH_EMERGENCY_NOTICE' : 'PUBLISH_NOTICE',
       targetType: 'notices',
       targetId: notice.id,
-      metadata: { title: notice.title, audience, expiresAt: notice.expires_at },
+      metadata: {
+        title: notice.title,
+        audience,
+        departmentCode,
+        isEmergency,
+        expiresAt: notice.expires_at,
+      },
     });
 
     return res.status(201).json({ notice });
@@ -973,12 +993,15 @@ router.post('/notices', async (req, res) => {
  */
 router.delete('/notices/:id', async (req, res) => {
   try {
-    const { error } = await req.supabaseUser
-      .from('notices')
-      .delete()
-      .eq('id', req.params.id);
+    const { data: deleted, error } = await deleteNoticeWithCompat({
+      client: req.supabaseUser,
+      noticeId: req.params.id,
+    });
 
     if (error) throw error;
+    if (deleted) {
+      broadcastNoticeDeleted(deleted.id, deleted.department_code || null);
+    }
     return res.json({ ok: true });
   } catch (err) {
     console.error('Delete notice error:', err?.message || err);

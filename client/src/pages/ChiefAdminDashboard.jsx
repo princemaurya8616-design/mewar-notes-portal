@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
   Building2,
   CheckCircle2,
   Clock,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
+import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import { apiRequest } from '../services/api.js';
 
 const UNIVERSITY_FACULTIES = [
@@ -101,7 +103,7 @@ function generateStaffCredentials(role, deptCode) {
 export default function ChiefAdminDashboard() {
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('staff');
+  const [activeTab, setActiveTab] = useState('home');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   // Create HOD / Teacher form state (auto-generates Employee ID & Password)
@@ -140,6 +142,8 @@ export default function ChiefAdminDashboard() {
   const [noticeTitle, setNoticeTitle] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
   const [noticeAudience, setNoticeAudience] = useState('both');
+  const [noticeDept, setNoticeDept] = useState('');
+  const [noticeIsEmergency, setNoticeIsEmergency] = useState(false);
   const [noticeHours, setNoticeHours] = useState('24');
   const [publishingNotice, setPublishingNotice] = useState(false);
 
@@ -438,15 +442,21 @@ export default function ChiefAdminDashboard() {
           title: noticeTitle,
           message: noticeMsg,
           audience: noticeAudience,
+          departmentCode: noticeDept || null,
+          isEmergency: noticeIsEmergency,
           durationHours: Number(noticeHours),
         }),
       });
       setFeedback({
         type: 'success',
-        text: 'Timed notice published.',
+        text: noticeIsEmergency
+          ? 'Emergency timed notice published.'
+          : 'Timed notice published.',
       });
       setNoticeTitle('');
       setNoticeMsg('');
+      setNoticeDept('');
+      setNoticeIsEmergency(false);
       await loadOverview();
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
@@ -529,6 +539,7 @@ export default function ChiefAdminDashboard() {
   }
 
   const navItems = [
+    { id: 'home', label: 'WhatsApp Home' },
     { id: 'staff', label: 'HOD & Staff' },
     { id: 'departments', label: 'Departments & HODs' },
     { id: 'manage-departments', label: 'Edit / Delete Departments' },
@@ -544,28 +555,33 @@ export default function ChiefAdminDashboard() {
         navItems={navItems}
         activeNav={activeTab}
         onSelectNav={setActiveTab}
+        onOpenNotifications={() => setActiveTab('home')}
+        isNotificationsActive={activeTab === 'home'}
+        notificationCount={overview?.notices?.length || 0}
       />
 
       <main className="mu-dash-container">
-        <section className="mu-hero-banner">
-          <div>
-            <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-              University Chief Administration
-            </span>
-            <h2 className="font-serif">
-              {overview?.profile?.displayName || 'Chief Admin'}
-            </h2>
-            <div className="mu-hero-meta">
-              <span className="mu-hero-chip">
-                <Shield size={14} />
-                Role: Chief Admin
+        {activeTab !== 'home' && (
+          <section className="mu-hero-banner">
+            <div>
+              <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                University Chief Administration
               </span>
-              <span className="mu-hero-chip">
-                Login ID: {overview?.profile?.loginId}
-              </span>
+              <h2 className="font-serif">
+                {overview?.profile?.displayName || 'Chief Admin'}
+              </h2>
+              <div className="mu-hero-meta">
+                <span className="mu-hero-chip">
+                  <Shield size={14} />
+                  Role: Chief Admin
+                </span>
+                <span className="mu-hero-chip">
+                  Login ID: {overview?.profile?.loginId}
+                </span>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {feedback.text && (
           <div
@@ -582,32 +598,42 @@ export default function ChiefAdminDashboard() {
           </div>
         )}
 
-        <section className="mu-stats-grid">
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">Enrolled Students</div>
-            <div className="mu-stat-value">
-              {overview?.stats?.totalStudents ?? 0}
+        {activeTab !== 'home' && (
+          <section className="mu-stats-grid">
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">Enrolled Students</div>
+              <div className="mu-stat-value">
+                {overview?.stats?.totalStudents ?? 0}
+              </div>
             </div>
-          </div>
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">Department HODs</div>
-            <div className="mu-stat-value">{overview?.stats?.totalHods ?? 0}</div>
-          </div>
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">Faculty / Teachers</div>
-            <div className="mu-stat-value">
-              {overview?.stats?.totalTeachers ?? 0}
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">Department HODs</div>
+              <div className="mu-stat-value">{overview?.stats?.totalHods ?? 0}</div>
             </div>
-          </div>
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">Academic Notes</div>
-            <div className="mu-stat-value">
-              {overview?.stats?.totalNotes ?? 0}
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">Faculty / Teachers</div>
+              <div className="mu-stat-value">
+                {overview?.stats?.totalTeachers ?? 0}
+              </div>
             </div>
-          </div>
-        </section>
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">Academic Notes</div>
+              <div className="mu-stat-value">
+                {overview?.stats?.totalNotes ?? 0}
+              </div>
+            </div>
+          </section>
+        )}
 
         <div className="mu-tabs">
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'home' ? 'active' : ''}`}
+            onClick={() => setActiveTab('home')}
+          >
+            <Bell size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
+            WhatsApp Home
+          </button>
           <button
             type="button"
             className={`mu-tab ${activeTab === 'staff' ? 'active' : ''}`}
@@ -653,6 +679,13 @@ export default function ChiefAdminDashboard() {
             Audit Logs
           </button>
         </div>
+
+        {activeTab === 'home' && (
+          <NotificationChatBoard
+            departments={overview?.departments || []}
+            onNoticesChanged={loadOverview}
+          />
+        )}
 
         {activeTab === 'staff' && (
           <div className="mu-grid-2">
@@ -1574,23 +1607,64 @@ export default function ChiefAdminDashboard() {
                   />
                 </div>
 
+                <div className="mu-grid-2" style={{ gap: '0.75rem' }}>
+                  <div className="mu-field">
+                    <label className="mu-label" htmlFor="notice-audience">
+                      Target Audience
+                    </label>
+                    <select
+                      id="notice-audience"
+                      className="mu-select"
+                      value={noticeAudience}
+                      onChange={(e) => setNoticeAudience(e.target.value)}
+                    >
+                      <option value="both">
+                        Both Teachers & Students
+                      </option>
+                      <option value="teachers_only">
+                        Teachers / Faculty Only
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="mu-field">
+                    <label className="mu-label" htmlFor="notice-dept">
+                      Department Scope
+                    </label>
+                    <select
+                      id="notice-dept"
+                      className="mu-select"
+                      value={noticeDept}
+                      onChange={(e) => setNoticeDept(e.target.value)}
+                    >
+                      <option value="">All University Departments</option>
+                      {(overview?.departments || []).map((d) => (
+                        <option key={d.code} value={d.code}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div className="mu-field">
-                  <label className="mu-label" htmlFor="notice-audience">
-                    Target Audience
-                  </label>
-                  <select
-                    id="notice-audience"
-                    className="mu-select"
-                    value={noticeAudience}
-                    onChange={(e) => setNoticeAudience(e.target.value)}
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontWeight: 700,
+                      color: noticeIsEmergency ? '#b91c1c' : 'var(--text-main)',
+                      cursor: 'pointer',
+                    }}
                   >
-                    <option value="both">
-                      Both Teachers & Students
-                    </option>
-                    <option value="teachers_only">
-                      Teachers / Faculty Only
-                    </option>
-                  </select>
+                    <input
+                      type="checkbox"
+                      checked={noticeIsEmergency}
+                      onChange={(e) => setNoticeIsEmergency(e.target.checked)}
+                    />
+                    <span>Mark as Emergency Alert (Priority Banner)</span>
+                  </label>
                 </div>
 
                 <div className="mu-field">
@@ -1664,6 +1738,16 @@ export default function ChiefAdminDashboard() {
                           }}
                         >
                           <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            {n.is_emergency && (
+                              <span className="mu-badge mu-badge-emergency">
+                                EMERGENCY
+                              </span>
+                            )}
+                            <span className="mu-badge">
+                              {n.department_code
+                                ? `Dept • ${n.department_code}`
+                                : 'Campus-Wide'}
+                            </span>
                             <span className="mu-badge">
                               {n.audience === 'teachers_only'
                                 ? 'Teachers Only'

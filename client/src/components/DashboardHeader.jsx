@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LogOut, Search, User, UserCircle2, X } from 'lucide-react';
+import { Bell, LogOut, Search, User, UserCircle2, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import PWAInstallButton from './PWAInstallButton.jsx';
@@ -22,6 +22,9 @@ export default function DashboardHeader({
   searchValue = '',
   onSearchChange,
   onSearchFocus,
+  onOpenNotifications,
+  isNotificationsActive = false,
+  notificationCount = 0,
 }) {
   const { userType, user, logout } = useAuth();
   const navigate = useNavigate();
@@ -68,7 +71,7 @@ export default function DashboardHeader({
         </div>
       </div>
 
-      {/* Student Header Controls: Full-Width Search (Desktop) + Search Icon + Profile Dropdown (Desktop & Mobile) */}
+      {/* Student Header Controls: Full-Width Search (Desktop) + Notifications Bell + Search Icon + Profile Dropdown */}
       {onOpenSearch ? (
         <div className="mu-student-header-controls">
           <div className="mu-header-search-wrap">
@@ -115,6 +118,27 @@ export default function DashboardHeader({
             >
               <Search size={18} strokeWidth={2.2} />
             </button>
+            {onOpenNotifications && (
+              <button
+                type="button"
+                className={`mu-header-icon-btn mu-header-bell-btn ${
+                  isNotificationsActive ? 'active' : ''
+                }`}
+                aria-label="Department notifications and live messages"
+                title="Notifications & Live Messages"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenNotifications();
+                }}
+              >
+                <Bell size={18} strokeWidth={2.2} />
+                {notificationCount > 0 && (
+                  <span className="mu-header-notif-count">
+                    {notificationCount > 9 ? '9+' : notificationCount}
+                  </span>
+                )}
+              </button>
+            )}
             <div className="mu-desktop-only">
               <PWAInstallButton variant="header" />
             </div>
@@ -195,6 +219,27 @@ export default function DashboardHeader({
         <>
           {/* Staff / Standard Desktop Actions */}
           <div className="mu-nav-actions mu-desktop-only">
+            {onOpenNotifications && (
+              <button
+                type="button"
+                className={`mu-header-icon-btn mu-header-bell-btn ${
+                  isNotificationsActive ? 'active' : ''
+                }`}
+                aria-label="Notifications and live chat"
+                title="Notifications & Live Chat"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenNotifications();
+                }}
+              >
+                <Bell size={18} strokeWidth={2.2} />
+                {notificationCount > 0 && (
+                  <span className="mu-header-notif-count">
+                    {notificationCount > 9 ? '9+' : notificationCount}
+                  </span>
+                )}
+              </button>
+            )}
             <PWAInstallButton variant="header" />
             {user && <span className="mu-badge">{identityLabel}</span>}
             <button
@@ -207,9 +252,30 @@ export default function DashboardHeader({
             </button>
           </div>
 
-          {/* Mobile Floating Profile Icon Menu */}
+          {/* Mobile Floating Header Bell + Profile Icon Menu */}
           {!hideMobileMenu && (
             <div className="mu-mobile-header-actions mu-mobile-only">
+              {onOpenNotifications && (
+                <button
+                  type="button"
+                  className={`mu-header-icon-btn mu-header-bell-btn ${
+                    isNotificationsActive ? 'active' : ''
+                  }`}
+                  aria-label="Notifications and live chat"
+                  title="Notifications & Live Chat"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenNotifications();
+                  }}
+                >
+                  <Bell size={18} strokeWidth={2.2} />
+                  {notificationCount > 0 && (
+                    <span className="mu-header-notif-count">
+                      {notificationCount > 9 ? '9+' : notificationCount}
+                    </span>
+                  )}
+                </button>
+              )}
               <div className="mu-mobile-menu-wrap" ref={menuRef}>
                 <button
                   type="button"

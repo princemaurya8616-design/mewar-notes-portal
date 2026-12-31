@@ -7,7 +7,10 @@ import {
   CalendarDays,
   ChevronRight,
   Clock,
+  Download,
   ExternalLink,
+  Eye,
+  FileSpreadsheet,
   FileText,
   Flower2,
   GraduationCap,
@@ -20,8 +23,10 @@ import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NoticeBanner from '../components/NoticeBanner.jsx';
+import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { apiRequest } from '../services/api.js';
+import { subscribePortalRealtime } from '../services/realtimeSocket.js';
 
 const DASH_CACHE_TTL_MS = 3 * 60 * 1000;
 
@@ -62,6 +67,17 @@ function getOrdinalYear(yearNum) {
   if (yearNum === 2) return '2nd Year';
   if (yearNum === 3) return '3rd Year';
   return `${yearNum}th Year`;
+}
+
+function getFileExtensionBadge(url) {
+  if (!url) return 'FILE';
+  try {
+    const pathname = new URL(url, window.location.origin).pathname;
+    const dot = pathname.lastIndexOf('.');
+    return dot >= 0 ? pathname.slice(dot + 1).toUpperCase().slice(0, 6) : 'FILE';
+  } catch {
+    return 'FILE';
+  }
 }
 
 function parseTermFromLabel(label, precomputed) {
@@ -442,6 +458,9 @@ export default function StudentDashboard() {
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [selectedUnit, setSelectedUnit] = useState('ALL');
   const [isSearchPage, setIsSearchPage] = useState(false);
+  const [isNotificationsPage, setIsNotificationsPage] = useState(false);
+  const [isSyllabusPage, setIsSyllabusPage] = useState(false);
+  const [selectedSyllabusYear, setSelectedSyllabusYear] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNote, setSelectedNote] = useState(null);
 
@@ -490,6 +509,35 @@ export default function StudentDashboard() {
   }, [authUser?.murId]);
 
   useEffect(() => {
+    let refreshTimer = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        loadDashboard({ silent: true });
+      }, 150);
+    };
+
+    const unsubscribe = subscribePortalRealtime({
+      onEvent: (payload) => {
+        if (!payload?.type) return;
+        if (
+          payload.type.startsWith('note_') ||
+          payload.type.startsWith('subject_') ||
+          payload.type.startsWith('syllabus_') ||
+          payload.type.startsWith('notice_')
+        ) {
+          scheduleRefresh();
+        }
+      },
+    });
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubscribe();
+    };
+  }, [loadDashboard]);
+
+  useEffect(() => {
     if (isSearchPage && searchInputRef.current) {
       const activeTag = document.activeElement?.tagName;
       if (activeTag !== 'INPUT') {
@@ -516,6 +564,7 @@ export default function StudentDashboard() {
   }, [courseInfo, currentYear]);
 
   const allNotes = useMemo(() => data?.notes || [], [data]);
+  const allSyllabi = useMemo(() => data?.syllabi || [], [data]);
   const allSubjects = useMemo(() => data?.subjects || [], [data]);
 
   const noteMatchesYearSem = useCallback((note, targetYear, targetSem) => {
@@ -709,9 +758,51 @@ export default function StudentDashboard() {
     });
   }, [selectedSubjectAllNotes, selectedUnit]);
 
+  const syllabusYearCards = useMemo(() => {
+    const cards = [];
+    for (let y = 1; y <= durationYears; y += 1) {
+      const count = allSyllabi.filter((syl) => {
+        const term = parseTermFromLabel(syl.semester, syl);
+        return term.isAllYears || term.year === y;
+      }).length;
+      cards.push({
+        yearKey: y,
+        label: getOrdinalYear(y),
+        count,
+        isCurrent: y === currentYear,
+      });
+    }
+
+    const generalCount = allSyllabi.filter(
+      (syl) => parseTermFromLabel(syl.semester, syl).isAllYears
+    ).length;
+    if (generalCount > 0) {
+      cards.push({
+        yearKey: 'ALL',
+        label: 'All Years Syllabus',
+        count: generalCount,
+        isCurrent: false,
+      });
+    }
+    return cards;
+  }, [allSyllabi, durationYears, currentYear]);
+
+  const selectedYearSyllabi = useMemo(() => {
+    if (selectedSyllabusYear === null) return [];
+    const matched = allSyllabi.filter((syl) => {
+      const term = parseTermFromLabel(syl.semester, syl);
+      if (selectedSyllabusYear === 'ALL') return term.isAllYears;
+      return term.isAllYears || term.year === selectedSyllabusYear;
+    });
+    return sortNotesRecentFirst(matched);
+  }, [allSyllabi, selectedSyllabusYear]);
+
   // Navigation Handlers
   const handleGoRecent = () => {
     setIsSearchPage(false);
+    setIsNotificationsPage(false);
+    setIsSyllabusPage(false);
+    setSelectedSyllabusYear(null);
     setSelectedYear(null);
     setSelectedSem(null);
     setSelectedSubject(null);
@@ -720,12 +811,50 @@ export default function StudentDashboard() {
   };
 
   const handleOpenSearchPage = () => {
+    setIsNotificationsPage(false);
+    setIsSyllabusPage(false);
+    setSelectedSyllabusYear(null);
     setIsSearchPage((prev) => (prev && !searchQuery.trim() ? false : true));
+    scrollToTop();
+  };
+
+  const handleOpenNotificationsPage = () => {
+    setIsSearchPage(false);
+    setIsSyllabusPage(false);
+    setSelectedSyllabusYear(null);
+    setSelectedYear(null);
+    setSelectedSem(null);
+    setSelectedSubject(null);
+    setSelectedUnit('ALL');
+    setIsNotificationsPage(true);
+    scrollToTop();
+  };
+
+  const handleOpenSyllabusPage = () => {
+    setIsSearchPage(false);
+    setIsNotificationsPage(false);
+    setSelectedYear(null);
+    setSelectedSem(null);
+    setSelectedSubject(null);
+    setSelectedUnit('ALL');
+    setIsSyllabusPage(true);
+    setSelectedSyllabusYear(null);
+    scrollToTop();
+  };
+
+  const handleSelectSyllabusYear = (yearKey) => {
+    setIsSearchPage(false);
+    setIsNotificationsPage(false);
+    setIsSyllabusPage(true);
+    setSelectedSyllabusYear(yearKey);
     scrollToTop();
   };
 
   const handleSelectYear = (year) => {
     setIsSearchPage(false);
+    setIsNotificationsPage(false);
+    setIsSyllabusPage(false);
+    setSelectedSyllabusYear(null);
     setSelectedYear(year);
     setSelectedSem(null);
     setSelectedSubject(null);
@@ -735,6 +864,9 @@ export default function StudentDashboard() {
 
   const handleSelectSem = (sem) => {
     setIsSearchPage(false);
+    setIsNotificationsPage(false);
+    setIsSyllabusPage(false);
+    setSelectedSyllabusYear(null);
     setSelectedSem(sem);
     setSelectedSubject(null);
     setSelectedUnit('ALL');
@@ -743,6 +875,9 @@ export default function StudentDashboard() {
 
   const handleSelectSubject = (subjectName, yearOverride = null, semOverride = null) => {
     setIsSearchPage(false);
+    setIsNotificationsPage(false);
+    setIsSyllabusPage(false);
+    setSelectedSyllabusYear(null);
     if (yearOverride) setSelectedYear(yearOverride);
     if (semOverride) setSelectedSem(semOverride);
     setSelectedSubject(subjectName);
@@ -751,6 +886,21 @@ export default function StudentDashboard() {
   };
 
   const handleBackStep = () => {
+    if (isNotificationsPage) {
+      setIsNotificationsPage(false);
+      scrollToTop();
+      return;
+    }
+    if (isSyllabusPage) {
+      if (selectedSyllabusYear !== null) {
+        setSelectedSyllabusYear(null);
+        scrollToTop();
+        return;
+      }
+      setIsSyllabusPage(false);
+      scrollToTop();
+      return;
+    }
     if (isSearchPage) {
       setIsSearchPage(false);
       scrollToTop();
@@ -784,19 +934,51 @@ export default function StudentDashboard() {
 
   const student = data?.student || authUser;
   const department = data?.department;
+  const activeNoticesCount = (data?.notices || []).filter(
+    (n) => new Date(n.expires_at).getTime() > Date.now()
+  ).length;
 
-  const isHomePage = !isSearchPage && !selectedYear && !selectedSem && !selectedSubject;
-  const isYearPage = Boolean(!isSearchPage && selectedYear && !selectedSem && !selectedSubject);
-  const isSemesterPage = Boolean(!isSearchPage && selectedYear && selectedSem && !selectedSubject);
-  const isSubjectUnitsPage = Boolean(!isSearchPage && selectedSubject);
+  const isHomePage =
+    !isSearchPage &&
+    !isNotificationsPage &&
+    !isSyllabusPage &&
+    !selectedYear &&
+    !selectedSem &&
+    !selectedSubject;
+  const isYearPage = Boolean(
+    !isSearchPage &&
+      !isNotificationsPage &&
+      !isSyllabusPage &&
+      selectedYear &&
+      !selectedSem &&
+      !selectedSubject
+  );
+  const isSemesterPage = Boolean(
+    !isSearchPage &&
+      !isNotificationsPage &&
+      !isSyllabusPage &&
+      selectedYear &&
+      selectedSem &&
+      !selectedSubject
+  );
+  const isSubjectUnitsPage = Boolean(
+    !isSearchPage &&
+      !isNotificationsPage &&
+      !isSyllabusPage &&
+      selectedSubject
+  );
 
-  const dockLevelKey = isSearchPage
-    ? 'search-mode'
-    : isSubjectUnitsPage
-      ? `units-${selectedSubject}`
-      : selectedYear
-        ? `sem-${selectedYear}`
-        : 'home-years';
+  const dockLevelKey = isSyllabusPage
+    ? `syllabus-${selectedSyllabusYear ?? 'years'}`
+    : isNotificationsPage
+      ? 'notifications-mode'
+      : isSearchPage
+        ? 'search-mode'
+        : isSubjectUnitsPage
+          ? `units-${selectedSubject}`
+          : selectedYear
+            ? `sem-${selectedYear}`
+            : 'home-years';
 
   // Subject + Teacher Card with minimalistic outline icon matching teacher icon style
   const renderSubjectCard = (sub, onClick) => (
@@ -913,13 +1095,17 @@ export default function StudentDashboard() {
     );
   };
 
-  const sidebarSectionTitle = isSearchPage
-    ? 'Quick Browse'
-    : isSubjectUnitsPage
-      ? 'Units'
-      : selectedYear
-        ? 'Semesters'
-        : 'Academic Years';
+  const sidebarSectionTitle = isSyllabusPage
+    ? 'Syllabus Years'
+    : isNotificationsPage
+      ? 'Department Updates'
+      : isSearchPage
+        ? 'Quick Browse'
+        : isSubjectUnitsPage
+          ? 'Units'
+          : selectedYear
+            ? 'Semesters'
+            : 'Academic Years';
 
   return (
     <div className="mu-dash-shell mu-student-shell">
@@ -930,11 +1116,18 @@ export default function StudentDashboard() {
         searchValue={searchQuery}
         onSearchChange={(val) => {
           setSearchQuery(val);
+          setIsNotificationsPage(false);
+          setIsSyllabusPage(false);
           if (!isSearchPage) setIsSearchPage(true);
         }}
         onSearchFocus={() => {
+          setIsNotificationsPage(false);
+          setIsSyllabusPage(false);
           if (!isSearchPage) setIsSearchPage(true);
         }}
+        onOpenNotifications={handleOpenNotificationsPage}
+        isNotificationsActive={isNotificationsPage}
+        notificationCount={activeNoticesCount}
       />
 
       <main className="mu-dash-container mu-student-float-main">
@@ -951,7 +1144,7 @@ export default function StudentDashboard() {
               </div>
 
               <nav className="mu-sidebar-nav">
-                {(!isHomePage || isSearchPage) && (
+                {(!isHomePage || isSearchPage || isNotificationsPage || isSyllabusPage) && (
                   <button
                     type="button"
                     className="mu-sidebar-btn mu-sidebar-back-btn"
@@ -971,10 +1164,38 @@ export default function StudentDashboard() {
                   <span>Recent</span>
                 </button>
 
+                <button
+                  type="button"
+                  className={`mu-sidebar-btn ${isSyllabusPage ? 'active' : ''}`}
+                  onClick={handleOpenSyllabusPage}
+                >
+                  <FileSpreadsheet size={15} strokeWidth={2.1} />
+                  <span>Syllabus</span>
+                  {allSyllabi.length > 0 && (
+                    <span className="mu-sidebar-count">{allSyllabi.length}</span>
+                  )}
+                </button>
+
                 <div className="mu-sidebar-divider" />
                 <div className="mu-sidebar-group-label">{sidebarSectionTitle}</div>
 
-                {(isHomePage || isSearchPage) &&
+                {isSyllabusPage &&
+                  syllabusYearCards.map((sy) => (
+                    <button
+                      key={sy.yearKey}
+                      type="button"
+                      className={`mu-sidebar-btn ${
+                        selectedSyllabusYear === sy.yearKey ? 'active' : ''
+                      } ${sy.isCurrent && selectedSyllabusYear !== sy.yearKey ? 'is-suggested' : ''}`}
+                      onClick={() => handleSelectSyllabusYear(sy.yearKey)}
+                    >
+                      <CalendarDays size={15} strokeWidth={2} />
+                      <span>{sy.label}</span>
+                      <span className="mu-sidebar-count">{sy.count}</span>
+                    </button>
+                  ))}
+
+                {(isHomePage || isSearchPage || isNotificationsPage) &&
                   yearButtons.map((yb) => (
                     <button
                       key={yb.year}
@@ -1052,6 +1273,196 @@ export default function StudentDashboard() {
                 <span>{error}</span>
               </div>
             )}
+
+            {/* DEDICATED NOTIFICATIONS & LIVE DEPARTMENT MESSAGES PAGE (TOP HEADER BELL ONLY) */}
+        {isNotificationsPage && (
+          <div key="page-notifications" className="mu-page-view">
+            <div className="mu-page-hero-strip mu-slim-head-card">
+              <div className="mu-slim-head-top">
+                <button
+                  type="button"
+                  className="mu-page-back-pill"
+                  onClick={handleBackStep}
+                  aria-label="Back to Recent"
+                >
+                  <ArrowLeft size={16} strokeWidth={2.3} />
+                </button>
+                <div className="mu-slim-head-title-wrap">
+                  <h2>Department Notifications & Live Updates</h2>
+                </div>
+                <span className="mu-slim-head-term">
+                  {student?.departmentCode || 'DEPT'} • View-Only
+                </span>
+              </div>
+            </div>
+
+            <NotificationChatBoard
+              departmentCode={student?.departmentCode}
+              departmentName={department?.name}
+            />
+          </div>
+        )}
+
+            {/* DEDICATED COURSE SYLLABUS PAGE (DYNAMIC DURATION YEARS + MULTI-FORMAT DOWNLOADS) */}
+        {isSyllabusPage && (
+          <div key={`page-syllabus-${selectedSyllabusYear ?? 'years'}`} className="mu-page-view">
+            <div className="mu-page-hero-strip mu-slim-head-card">
+              <div className="mu-slim-head-top">
+                <button
+                  type="button"
+                  className="mu-page-back-pill"
+                  onClick={handleBackStep}
+                  aria-label="Back"
+                >
+                  <ArrowLeft size={16} strokeWidth={2.3} />
+                </button>
+                <div className="mu-slim-head-title-wrap">
+                  <h2>
+                    {selectedSyllabusYear === null
+                      ? 'Course Syllabus'
+                      : selectedSyllabusYear === 'ALL'
+                        ? 'All Years Syllabus'
+                        : `${getOrdinalYear(selectedSyllabusYear)} Syllabus`}
+                  </h2>
+                </div>
+                <span className="mu-slim-head-term">
+                  {courseInfo?.program || 'Course'} • {durationYears} Yr Program
+                </span>
+              </div>
+              <div className="mu-slim-head-bottom">
+                <span className="mu-slim-teacher-chip">
+                  <FileSpreadsheet size={13} strokeWidth={2.1} />
+                  <span>
+                    {selectedSyllabusYear === null
+                      ? `${allSyllabi.length} Syllabus ${allSyllabi.length === 1 ? 'File' : 'Files'} Uploaded`
+                      : `${selectedYearSyllabi.length} ${selectedYearSyllabi.length === 1 ? 'File' : 'Files'} Available`}
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            {selectedSyllabusYear === null ? (
+              <div className="mu-semester-pick-grid">
+                {syllabusYearCards.map((sy) => (
+                  <button
+                    key={sy.yearKey}
+                    type="button"
+                    className="mu-subject-dir-card mu-semester-pick-card"
+                    onClick={() => handleSelectSyllabusYear(sy.yearKey)}
+                  >
+                    <div className="mu-subject-dir-head">
+                      <span className="mu-subject-dot">
+                        <FileSpreadsheet size={17} strokeWidth={2} />
+                      </span>
+                      <div className="mu-subject-dir-title-wrap">
+                        <h4 className="mu-subject-name">{sy.label}</h4>
+                      </div>
+                      {sy.isCurrent && (
+                        <span className="mu-current-pill-tag">Current</span>
+                      )}
+                    </div>
+                    <div className="mu-subject-dir-body">
+                      <div className="mu-subject-dir-foot">
+                        <div className="mu-subject-dir-teacher">
+                          <span className="mu-teacher-badge-icon">
+                            <BookMarked size={14} strokeWidth={2.1} />
+                          </span>
+                          <span>
+                            {sy.count} Syllabus {sy.count === 1 ? 'File' : 'Files'}
+                          </span>
+                        </div>
+                        <span className="mu-subject-dir-cta">
+                          <span>Open</span>
+                          <ChevronRight size={15} strokeWidth={2.2} />
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            ) : selectedYearSyllabi.length === 0 ? (
+              <div className="mu-empty-state">
+                <FileSpreadsheet size={26} strokeWidth={1.8} />
+                <h4>No syllabus uploaded yet for this year</h4>
+                <p>
+                  When faculty or your HOD uploads the syllabus for{' '}
+                  {selectedSyllabusYear === 'ALL'
+                    ? 'All Years'
+                    : getOrdinalYear(selectedSyllabusYear)}
+                  , it will appear here in real time.
+                </p>
+              </div>
+            ) : (
+              <div className="mu-unit-cards-grid">
+                {selectedYearSyllabi.map((syl) => {
+                  const extBadge = getFileExtensionBadge(syl.resource_url);
+                  return (
+                    <article key={syl.id} className="mu-unit-full-card mu-syllabus-student-card">
+                      <div className="mu-unit-full-head">
+                        <div className="mu-unit-full-top-row">
+                          <span className="mu-unit-full-pill">
+                            <FileSpreadsheet size={14} strokeWidth={2.1} />
+                            <span className="mu-unit-full-code">{extBadge}</span>
+                            <span>Syllabus</span>
+                          </span>
+                          <div className="mu-unit-full-badges">
+                            <span className="mu-unit-total-tag">
+                              {syl.semester || 'ALL'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <h4 className="mu-unit-full-title">{syl.title}</h4>
+                        <div className="mu-unit-full-subject-sub">
+                          <BookOpen size={12} strokeWidth={2} />
+                          <span>
+                            {syl.course_filter} • {syl.department_code}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mu-unit-full-body">
+                        {syl.summary && (
+                          <p className="mu-unit-full-summary">{syl.summary}</p>
+                        )}
+                        <div className="mu-unit-full-foot">
+                          <div className="mu-subject-dir-teacher">
+                            <span className="mu-teacher-badge-icon">
+                              <UserCheck size={14} strokeWidth={2.1} />
+                            </span>
+                            <span>{syl.uploaded_by_name || 'Department'}</span>
+                          </div>
+                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="mu-btn mu-btn-primary mu-btn-sm"
+                              onClick={() => setSelectedNote(syl)}
+                            >
+                              <Eye size={13} />
+                              <span>View</span>
+                            </button>
+                            {syl.resource_url && (
+                              <a
+                                href={syl.resource_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                download
+                                className="mu-btn mu-btn-secondary mu-btn-sm"
+                              >
+                                <Download size={13} />
+                                <span>Download</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
             {/* DEDICATED FULL-SCREEN SEARCH PAGE */}
         {isSearchPage && (
@@ -1434,7 +1845,7 @@ export default function StudentDashboard() {
           className="mu-float-dock"
           aria-label="Student Floating Navigation"
         >
-          {(!isHomePage || isSearchPage) && (
+          {(!isHomePage || isSearchPage || isNotificationsPage || isSyllabusPage) && (
             <button
               type="button"
               className="mu-float-btn mu-float-back-btn"
@@ -1454,6 +1865,31 @@ export default function StudentDashboard() {
             <Clock size={14} strokeWidth={2.2} />
             <span>Recent</span>
           </button>
+
+          {(isHomePage || isSyllabusPage || isNotificationsPage) && (
+            <button
+              type="button"
+              className={`mu-float-btn ${isSyllabusPage && selectedSyllabusYear === null ? 'active' : ''}`}
+              onClick={handleOpenSyllabusPage}
+            >
+              <FileSpreadsheet size={14} strokeWidth={2.2} />
+              <span>Syllabus</span>
+            </button>
+          )}
+
+          {isSyllabusPage &&
+            syllabusYearCards.map((sy) => (
+              <button
+                key={sy.yearKey}
+                type="button"
+                className={`mu-float-btn ${
+                  selectedSyllabusYear === sy.yearKey ? 'active' : ''
+                } ${sy.isCurrent && selectedSyllabusYear !== sy.yearKey ? 'is-suggested' : ''}`}
+                onClick={() => handleSelectSyllabusYear(sy.yearKey)}
+              >
+                {sy.yearKey === 'ALL' ? 'All Years' : sy.label}
+              </button>
+            ))}
 
           {isHomePage &&
             yearButtons.map((yb) => (

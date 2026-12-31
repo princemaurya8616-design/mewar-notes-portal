@@ -436,6 +436,7 @@ const mockState = {
         auth_email: chiefEmail,
         display_name: chiefDisplayName,
         role: 'chief_admin',
+        is_teacher: false,
         status: 'active',
         department_code: null,
         created_by: null,
@@ -454,6 +455,7 @@ const mockState = {
     academic_notes: INITIAL_NOTES.map((n) => ({ ...n })),
     teacher_subjects: [],
     notices: [],
+    portal_messages: [],
     audit_logs: [],
   },
   authUsers: [
@@ -479,9 +481,42 @@ const UNIQUE_KEYS = {
   system_bootstrap_state: ['id'],
 };
 
+function splitTopLevelOr(orExpr) {
+  const parts = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < orExpr.length; i++) {
+    const ch = orExpr[i];
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    if (ch === ',' && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
 function matchesOrExpression(row, orExpr) {
-  const parts = orExpr.split(',').map((p) => p.trim()).filter(Boolean);
+  const parts = splitTopLevelOr(orExpr);
   return parts.some((part) => {
+    const isNullMatch = part.match(/^([^.]+)\.is\.null$/i);
+    if (isNullMatch) {
+      const [, col] = isNullMatch;
+      return row[col] === null || row[col] === undefined;
+    }
+    const inMatch = part.match(/^([^.]+)\.in\.\((.*)\)$/i);
+    if (inMatch) {
+      const [, col, listRaw] = inMatch;
+      const items = listRaw
+        .split(',')
+        .map((v) => v.trim().replace(/^["']|["']$/g, ''))
+        .filter(Boolean);
+      return items.includes(String(row[col] ?? ''));
+    }
     const ilikeMatch = part.match(/^([^.]+)\.ilike\.%(.*)%$/i);
     if (ilikeMatch) {
       const [, col, needle] = ilikeMatch;
@@ -919,6 +954,14 @@ const mockStorage = {
           },
           error: null,
         };
+      },
+      async upload(storagePath, buffer, options = {}) {
+        saveMockStorageFile(
+          storagePath,
+          Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || ''),
+          options?.contentType || 'application/octet-stream'
+        );
+        return { data: { path: storagePath }, error: null };
       },
       getPublicUrl(storagePath) {
         return {

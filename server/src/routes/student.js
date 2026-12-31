@@ -10,6 +10,7 @@ import {
   parseNoteTerm,
   parseStudentCourseInfo,
 } from '../utils/courseParser.js';
+import { fetchNoticesWithCompat } from '../utils/schemaCompat.js';
 
 const router = express.Router();
 
@@ -56,20 +57,29 @@ router.get('/dashboard', async (req, res) => {
         .from('teacher_subjects')
         .select('subject_name, teacher_name, course_name, target_year, department_code')
         .in('department_code', deptCodes),
-      supabaseAdmin
-        .from('notices')
-        .select('id, title, message, audience, expires_at, created_by_name, created_at')
-        .eq('is_active', true)
-        .eq('audience', 'both')
-        .gt('expires_at', nowIso)
-        .order('created_at', { ascending: false }),
+      fetchNoticesWithCompat({
+        client: supabaseAdmin,
+        audienceFilter: 'both',
+        departmentCode: student.department_code || 'GEN',
+        onlyActive: true,
+      }),
     ]);
 
     if (notesErr) {
       throw notesErr;
     }
 
-    const matchedNotes = (rawNotes || [])
+    const syllabusRows = [];
+    const noteRows = [];
+    for (const row of rawNotes || []) {
+      if (row.unit_label === '__SYLLABUS__') {
+        syllabusRows.push(row);
+      } else {
+        noteRows.push(row);
+      }
+    }
+
+    const matchedNotes = noteRows
       .filter((note) =>
         doesNoteMatchStudent(note, courseInfo, student.department_code)
       )
@@ -77,6 +87,20 @@ router.get('/dashboard', async (req, res) => {
         const term = parseNoteTerm(note.semester);
         return {
           ...note,
+          termYear: term.noteYear,
+          termSemester: term.noteSem,
+          isAllYears: term.isAllYears,
+        };
+      });
+
+    const matchedSyllabi = syllabusRows
+      .filter((syl) =>
+        doesNoteMatchStudent(syl, courseInfo, student.department_code)
+      )
+      .map((syl) => {
+        const term = parseNoteTerm(syl.semester);
+        return {
+          ...syl,
           termYear: term.noteYear,
           termSemester: term.noteSem,
           isAllYears: term.isAllYears,
@@ -146,6 +170,7 @@ router.get('/dashboard', async (req, res) => {
         ),
       },
       notes: matchedNotes,
+      syllabi: matchedSyllabi,
       subjects,
       notices: notices || [],
     });

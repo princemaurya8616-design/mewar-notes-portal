@@ -1,6 +1,10 @@
 import { loginIdToInternalEmail, supabaseAdmin } from '../config/supabase.js';
 import { sanitizeStaffProfile } from '../middleware/auth.js';
 import { recordAuditLog } from './audit.js';
+import {
+  applySelfTeacherFallback,
+  isSchemaMismatchError,
+} from './schemaCompat.js';
 
 /**
  * Creates a staff account (HOD or Teacher ONLY — never Chief Admin) in Supabase Auth
@@ -102,6 +106,7 @@ export async function provisionStaffAccount({
         login_id: normalizedLoginId,
         display_name: trimmedName,
         role: targetRole,
+        is_teacher: targetRole === 'teacher',
         department_code: normalizedDept,
       },
     });
@@ -114,7 +119,7 @@ export async function provisionStaffAccount({
     throw err;
   }
 
-  const { data: profile, error: profileErr } = await supabaseAdmin
+  let { data: profile, error: profileErr } = await supabaseAdmin
     .from('staff_profiles')
     .insert({
       auth_user_id: authCreated.user.id,
@@ -122,14 +127,38 @@ export async function provisionStaffAccount({
       auth_email: authEmail,
       display_name: trimmedName,
       role: targetRole,
+      is_teacher: targetRole === 'teacher',
       status: 'active',
       department_code: normalizedDept,
       created_by: actor.id,
     })
     .select(
-      'id, login_id, display_name, role, status, department_code, created_at'
+      'id, login_id, display_name, role, is_teacher, status, department_code, created_at'
     )
     .single();
+
+  if (profileErr && isSchemaMismatchError(profileErr)) {
+    const fallbackRes = await supabaseAdmin
+      .from('staff_profiles')
+      .insert({
+        auth_user_id: authCreated.user.id,
+        login_id: normalizedLoginId,
+        auth_email: authEmail,
+        display_name: trimmedName,
+        role: targetRole,
+        status: 'active',
+        department_code: normalizedDept,
+        created_by: actor.id,
+      })
+      .select(
+        'id, login_id, display_name, role, status, department_code, created_at'
+      )
+      .single();
+    profile = fallbackRes.data
+      ? applySelfTeacherFallback(fallbackRes.data, authCreated.user)
+      : null;
+    profileErr = fallbackRes.error;
+  }
 
   if (profileErr || !profile) {
     await supabaseAdmin.auth.admin.deleteUser(authCreated.user.id);

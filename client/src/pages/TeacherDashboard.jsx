@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
+  BookMarked,
   BookOpen,
   Building2,
   CheckCircle2,
@@ -13,12 +15,16 @@ import {
   Search,
   Trash2,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
-import NoticeBanner from '../components/NoticeBanner.jsx';
+import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
 import { apiRequest } from '../services/api.js';
+import { subscribePortalRealtime } from '../services/realtimeSocket.js';
+import { uploadFileDirect } from '../utils/fileUpload.js';
 
 const YEAR_OPTIONS = [
   '1 YEAR',
@@ -49,39 +55,20 @@ const EMPTY_FORM = {
 };
 
 async function uploadFileToSupabase(file, departmentCode) {
-  const { signedUrl, publicUrl } = await apiRequest(
-    '/teacher/notes/upload-url',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        fileName: file.name,
-        contentType: file.type || 'application/octet-stream',
-        departmentCode,
-      }),
-    }
-  );
-
-  const uploadRes = await fetch(signedUrl, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': file.type || 'application/octet-stream',
-    },
-    body: file,
+  const res = await uploadFileDirect('/teacher/notes/upload', file, {
+    departmentCode,
   });
-
-  if (!uploadRes.ok) {
-    throw new Error('File upload to storage failed. Please try again.');
-  }
-
-  return publicUrl;
+  return res.publicUrl;
 }
 
 export default function TeacherDashboard() {
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
-  const [activeTab, setActiveTab] = useState('notes');
+  // Strictly 2 pages: 'home' (Notifications & Live Chat) and 'notes' (Notes & Subjects Manager)
+  const [activeTab, setActiveTab] = useState('home');
   const [searchQuery, setSearchQuery] = useState('');
+  const [subjectsDrawerOpen, setSubjectsDrawerOpen] = useState(false);
 
   // Add Subject form state
   const [subjDept, setSubjDept] = useState('CSE');
@@ -90,7 +77,8 @@ export default function TeacherDashboard() {
   const [subjName, setSubjName] = useState('');
   const [addingSubject, setAddingSubject] = useState(false);
 
-  // Create Note form state
+  // Publish Note Modal state
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [selectedFile, setSelectedFile] = useState(null);
   const [publishing, setPublishing] = useState(false);
@@ -102,8 +90,8 @@ export default function TeacherDashboard() {
   const [editFile, setEditFile] = useState(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiRequest('/teacher/overview');
       setOverview(res);
@@ -126,6 +114,44 @@ export default function TeacherDashboard() {
   useEffect(() => {
     loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    let refreshTimer = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        loadOverview({ silent: true });
+      }, 140);
+    };
+
+    const unsubscribe = subscribePortalRealtime({
+      onEvent: (payload) => {
+        if (!payload?.type) return;
+        if (
+          payload.type.startsWith('note_') ||
+          payload.type.startsWith('subject_') ||
+          payload.type.startsWith('syllabus_') ||
+          payload.type.startsWith('notice_')
+        ) {
+          scheduleRefresh();
+        }
+      },
+    });
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubscribe();
+    };
+  }, [loadOverview]);
+
+  const jumpToSyllabusUpload = () => {
+    setActiveTab('notes');
+    setTimeout(() => {
+      document
+        .getElementById('mu-syllabus-upload-box')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   const filteredNotes = useMemo(() => {
     const notes = overview?.notes || [];
@@ -159,7 +185,7 @@ export default function TeacherDashboard() {
         text: `Added subject "${subjName}" for ${subjCourse} (${subjYear}).`,
       });
       setSubjName('');
-      await loadOverview();
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -170,7 +196,7 @@ export default function TeacherDashboard() {
   const handleDeleteSubject = async (id) => {
     try {
       await apiRequest(`/teacher/subjects/${id}`, { method: 'DELETE' });
-      await loadOverview();
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     }
@@ -220,8 +246,8 @@ export default function TeacherDashboard() {
         semester: prev.semester,
       }));
       setSelectedFile(null);
-      setActiveTab('notes');
-      await loadOverview();
+      setPublishModalOpen(false);
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -273,7 +299,7 @@ export default function TeacherDashboard() {
       });
       setEditNote(null);
       setEditFile(null);
-      await loadOverview();
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -288,7 +314,7 @@ export default function TeacherDashboard() {
         method: 'PATCH',
         body: JSON.stringify({ isPublished: !note.is_published }),
       });
-      await loadOverview();
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     }
@@ -308,7 +334,7 @@ export default function TeacherDashboard() {
         text: `Deleted "${note.title}".`,
       });
       if (viewNote?.id === note.id) setViewNote(null);
-      await loadOverview();
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     }
@@ -323,44 +349,62 @@ export default function TeacherDashboard() {
     );
   }
 
+  // Strictly 2 top-level navigation pages for Teachers
   const navItems = [
-    { id: 'notes', label: `My Notes (${overview?.notes?.length || 0})` },
-    { id: 'publish', label: 'Upload / Publish Note' },
-    { id: 'subjects', label: `My Subjects (${overview?.subjects?.length || 0})` },
+    { id: 'home', label: 'WhatsApp Home' },
+    { id: 'notes', label: `Notes Manager (${overview?.notes?.length || 0})` },
   ];
 
   const departments = overview?.departments || [];
   const courseOptions = overview?.courseOptions || ['BCA', 'B.TECH', 'ALL'];
 
+  const activeNoticesCount = overview?.notices?.length || 0;
+
   return (
     <div className="mu-dash-shell">
       <DashboardHeader
-        subtitle="Faculty Notes & Subjects Portal"
+        subtitle="Faculty Notifications & Notes Portal"
         navItems={navItems}
         activeNav={activeTab}
         onSelectNav={setActiveTab}
+        onOpenNotifications={() => setActiveTab('home')}
+        isNotificationsActive={activeTab === 'home'}
+        notificationCount={activeNoticesCount}
       />
 
       <main className="mu-dash-container">
-        <section className="mu-hero-banner">
-          <div>
-            <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-              Faculty Member
-            </span>
-            <h2 className="font-serif">
-              {overview?.profile?.displayName || 'Teacher'}
-            </h2>
-            <div className="mu-hero-meta">
-              <span className="mu-hero-chip">
-                <Building2 size={14} />
-                Primary Dept: {overview?.department?.code}
+        {activeTab !== 'home' && (
+          <section className="mu-hero-banner">
+            <div>
+              <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                Faculty Member
               </span>
-              <span className="mu-hero-chip">
-                Login ID: {overview?.profile?.loginId}
-              </span>
+              <h2 className="font-serif">
+                {overview?.profile?.displayName || 'Teacher'}
+              </h2>
+              <div className="mu-hero-meta">
+                <span className="mu-hero-chip">
+                  <Building2 size={14} />
+                  Primary Dept: {overview?.department?.code}
+                </span>
+                <span className="mu-hero-chip">
+                  Login ID: {overview?.profile?.loginId}
+                </span>
+              </div>
             </div>
-          </div>
-        </section>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="mu-self-teacher-btn"
+                onClick={jumpToSyllabusUpload}
+              >
+                <BookMarked size={16} />
+                <span>Upload Syllabus</span>
+              </button>
+            </div>
+          </section>
+        )}
 
         {feedback.text && (
           <div
@@ -377,223 +421,394 @@ export default function TeacherDashboard() {
           </div>
         )}
 
-        <NoticeBanner notices={overview?.notices} />
-
-        <section className="mu-stats-grid">
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">My Subjects</div>
-            <div className="mu-stat-value">
-              {overview?.stats?.totalSubjects ?? 0}
-            </div>
-          </div>
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">Published Notes</div>
-            <div className="mu-stat-value">
-              {overview?.stats?.publishedNotes ?? 0}
-            </div>
-          </div>
-          <div className="mu-stat-card">
-            <div className="mu-stat-label">Total Notes</div>
-            <div className="mu-stat-value">
-              {overview?.stats?.totalNotes ?? 0}
-            </div>
-          </div>
-        </section>
-
-        <div className="mu-tabs">
-          {navItems.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`mu-tab ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* TAB 1: Compact Attractive Note Cards */}
-        {activeTab === 'notes' && (
-          <section className="mu-card">
-            <div className="mu-card-header">
-              <h3 className="mu-card-title">
-                <BookOpen size={18} />
-                My Uploaded Notes ({filteredNotes.length})
-              </h3>
-              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <div className="mu-input-wrap" style={{ minWidth: 210 }}>
-                  <input
-                    type="search"
-                    className="mu-input mu-input-with-icon"
-                    placeholder="Search title, subject, year..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                  />
-                  <Search
-                    size={15}
-                    style={{
-                      position: 'absolute',
-                      right: '0.75rem',
-                      color: 'var(--text-muted)',
-                      pointerEvents: 'none',
-                    }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="mu-btn mu-btn-primary mu-btn-sm"
-                  onClick={() => setActiveTab('publish')}
-                >
-                  <FilePlus2 size={15} />
-                  Add Note
-                </button>
+        {activeTab !== 'home' && (
+          <section className="mu-stats-grid">
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">My Subjects</div>
+              <div className="mu-stat-value">
+                {overview?.stats?.totalSubjects ?? 0}
               </div>
             </div>
-
-            {filteredNotes.length === 0 ? (
-              <div className="mu-alert mu-alert-info">
-                <span>
-                  No notes uploaded yet. Click <strong>Upload / Publish Note</strong>{' '}
-                  to add notes for your students!
-                </span>
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">Published Notes</div>
+              <div className="mu-stat-value">
+                {overview?.stats?.publishedNotes ?? 0}
               </div>
-            ) : (
-              <div className="mu-notes-grid">
-                {filteredNotes.map((n) => (
-                  <article key={n.id} className="mu-note-card">
-                    <div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '0.4rem',
-                          flexWrap: 'wrap',
-                          marginBottom: '0.45rem',
-                        }}
-                      >
-                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                          <span className="mu-badge">{n.course_filter}</span>
-                          {n.semester && (
-                            <span className="mu-badge">{n.semester}</span>
-                          )}
-                          {n.resource_url && (
-                            <span className="mu-badge">
-                              <Paperclip size={10} style={{ marginRight: 3 }} />
-                              File
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`mu-badge ${
-                            n.is_published
-                              ? 'mu-badge-active'
-                              : 'mu-badge-inactive'
-                          }`}
-                        >
-                          {n.is_published ? 'Published' : 'Hidden'}
-                        </span>
-                      </div>
-
-                      <h4
-                        style={{
-                          margin: '0 0 0.25rem',
-                          color: 'var(--magenta-800)',
-                          fontSize: '0.96rem',
-                          lineHeight: 1.3,
-                        }}
-                      >
-                        {n.title}
-                      </h4>
-                      <div
-                        style={{
-                          fontSize: '0.79rem',
-                          fontWeight: 600,
-                          color: 'var(--magenta-600)',
-                          marginBottom: '0.35rem',
-                        }}
-                      >
-                        {n.subject_name} • {n.department_code}
-                      </div>
-                      {n.summary && (
-                        <p
-                          style={{
-                            margin: 0,
-                            fontSize: '0.81rem',
-                            color: 'var(--text-muted)',
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {n.summary}
-                        </p>
-                      )}
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: '0.38rem',
-                        paddingTop: '0.55rem',
-                        borderTop: '1px solid var(--surface-soft)',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="mu-btn mu-btn-primary mu-btn-sm"
-                        onClick={() => setViewNote(n)}
-                      >
-                        <Eye size={13} />
-                        View
-                      </button>
-                      <button
-                        type="button"
-                        className="mu-btn mu-btn-secondary mu-btn-sm"
-                        onClick={() => openEditModal(n)}
-                      >
-                        <Edit3 size={13} />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="mu-btn mu-btn-secondary mu-btn-sm"
-                        onClick={() => handleToggleNote(n)}
-                      >
-                        {n.is_published ? 'Hide' : 'Show'}
-                      </button>
-                      <button
-                        type="button"
-                        className="mu-btn mu-btn-danger mu-btn-sm"
-                        onClick={() => handleDeleteNote(n)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </article>
-                ))}
+            </div>
+            <div className="mu-stat-card">
+              <div className="mu-stat-label">Total Notes</div>
+              <div className="mu-stat-value">
+                {overview?.stats?.totalNotes ?? 0}
               </div>
-            )}
+            </div>
           </section>
         )}
 
-        {/* TAB 2: Publish Note (Multi-Department, Course, Target Year & File Upload) */}
-        {activeTab === 'publish' && (
-          <section className="mu-card" style={{ maxWidth: 680 }}>
+        <div className="mu-tabs">
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'home' ? 'active' : ''}`}
+            onClick={() => setActiveTab('home')}
+          >
+            <Bell size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
+            WhatsApp Home
+          </button>
+          <button
+            type="button"
+            className={`mu-tab ${activeTab === 'notes' ? 'active' : ''}`}
+            onClick={() => setActiveTab('notes')}
+          >
+            <BookOpen size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
+            Notes Manager ({overview?.notes?.length || 0})
+          </button>
+        </div>
+
+        {/* PAGE 1 (DEFAULT HOME): Notifications & Real-Time Department Chat */}
+        {activeTab === 'home' && (
+          <NotificationChatBoard
+            departmentCode={overview?.department?.code}
+            departmentName={overview?.department?.name}
+          />
+        )}
+
+        {/* PAGE 2: Unified Notes, Syllabus & Subjects Manager */}
+        {activeTab === 'notes' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <SyllabusManagerCard
+              syllabi={overview?.syllabi || []}
+              departments={departments}
+              courseOptions={courseOptions}
+              defaultDepartmentCode={overview?.department?.code || 'CSE'}
+              currentProfileId={overview?.profile?.id}
+              onUploaded={() => loadOverview({ silent: true })}
+              onDeleted={() => loadOverview({ silent: true })}
+              onViewSyllabus={setViewNote}
+            />
+
+            {subjectsDrawerOpen && (
+              <section className="mu-card">
+                <div className="mu-card-header">
+                  <h3 className="mu-card-title">
+                    <Layers size={18} />
+                    My Registered Subjects ({overview?.subjects?.length || 0})
+                  </h3>
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-secondary mu-btn-sm"
+                    onClick={() => setSubjectsDrawerOpen(false)}
+                  >
+                    <X size={14} />
+                    Close
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={handleAddSubject}
+                  className="mu-inline-subject-form"
+                >
+                  <select
+                    className="mu-select"
+                    value={subjDept}
+                    onChange={(e) => setSubjDept(e.target.value)}
+                    aria-label="Department"
+                  >
+                    {departments.map((d) => (
+                      <option key={d.code} value={d.code}>
+                        {d.code}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="mu-select"
+                    value={subjCourse}
+                    onChange={(e) => setSubjCourse(e.target.value)}
+                    aria-label="Course"
+                  >
+                    {courseOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="mu-select"
+                    value={subjYear}
+                    onChange={(e) => setSubjYear(e.target.value)}
+                    aria-label="Year or Semester"
+                  >
+                    {YEAR_OPTIONS.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="mu-input"
+                    placeholder="Subject Name (e.g. DBMS)"
+                    value={subjName}
+                    onChange={(e) => setSubjName(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="submit"
+                    className="mu-btn mu-btn-primary"
+                    disabled={addingSubject}
+                  >
+                    <PlusCircle size={15} />
+                    {addingSubject ? 'Saving...' : 'Save Subject'}
+                  </button>
+                </form>
+
+                {(overview?.subjects || []).length > 0 && (
+                  <div className="mu-subjects-chips-wrap">
+                    {(overview?.subjects || []).map((s) => (
+                      <div key={s.id} className="mu-subject-pill-chip">
+                        <div>
+                          <strong>{s.subject_name}</strong>
+                          <span>
+                            {s.department_code} • {s.course_name} • {s.target_year}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-primary mu-btn-sm"
+                          onClick={() => {
+                            applySavedSubject(s.id);
+                            setPublishModalOpen(true);
+                          }}
+                        >
+                          Add Note
+                        </button>
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-danger mu-btn-sm"
+                          onClick={() => handleDeleteSubject(s.id)}
+                          aria-label={`Delete ${s.subject_name}`}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <BookOpen size={18} />
+                  My Uploaded Notes ({filteredNotes.length})
+                </h3>
+                <div className="mu-roster-actions">
+                  <div className="mu-input-wrap" style={{ minWidth: 210 }}>
+                    <input
+                      type="search"
+                      className="mu-input mu-input-with-icon"
+                      placeholder="Search title, subject, year..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                    <Search
+                      size={15}
+                      style={{
+                        position: 'absolute',
+                        right: '0.75rem',
+                        color: 'var(--text-muted)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-secondary mu-btn-sm"
+                    onClick={() => setSubjectsDrawerOpen((v) => !v)}
+                  >
+                    <Layers size={14} />
+                    My Subjects ({overview?.subjects?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-primary mu-btn-sm"
+                    onClick={() => setPublishModalOpen(true)}
+                  >
+                    <FilePlus2 size={15} />
+                    Upload Note
+                  </button>
+                </div>
+              </div>
+
+              {filteredNotes.length === 0 ? (
+                <div className="mu-alert mu-alert-info">
+                  <span>
+                    No notes uploaded yet. Click <strong>Upload Note</strong> to
+                    publish study material for your students.
+                  </span>
+                </div>
+              ) : (
+                <div className="mu-notes-grid">
+                  {filteredNotes.map((n) => (
+                    <article key={n.id} className="mu-note-card">
+                      <div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '0.4rem',
+                            flexWrap: 'wrap',
+                            marginBottom: '0.45rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            <span className="mu-badge">{n.course_filter}</span>
+                            {n.semester && (
+                              <span className="mu-badge">{n.semester}</span>
+                            )}
+                            {n.resource_url && (
+                              <span className="mu-badge">
+                                <Paperclip size={10} style={{ marginRight: 3 }} />
+                                File
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`mu-badge ${
+                              n.is_published
+                                ? 'mu-badge-active'
+                                : 'mu-badge-inactive'
+                            }`}
+                          >
+                            {n.is_published ? 'Published' : 'Hidden'}
+                          </span>
+                        </div>
+
+                        <h4
+                          style={{
+                            margin: '0 0 0.25rem',
+                            color: 'var(--magenta-800)',
+                            fontSize: '0.96rem',
+                            lineHeight: 1.3,
+                          }}
+                        >
+                          {n.title}
+                        </h4>
+                        <div
+                          style={{
+                            fontSize: '0.79rem',
+                            fontWeight: 600,
+                            color: 'var(--magenta-600)',
+                            marginBottom: '0.35rem',
+                          }}
+                        >
+                          {n.subject_name} • {n.department_code}
+                        </div>
+                        {n.summary && (
+                          <p
+                            style={{
+                              margin: 0,
+                              fontSize: '0.81rem',
+                              color: 'var(--text-muted)',
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            {n.summary}
+                          </p>
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: '0.38rem',
+                          paddingTop: '0.55rem',
+                          borderTop: '1px solid var(--surface-soft)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-primary mu-btn-sm"
+                          onClick={() => setViewNote(n)}
+                        >
+                          <Eye size={13} />
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-secondary mu-btn-sm"
+                          onClick={() => openEditModal(n)}
+                        >
+                          <Edit3 size={13} />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-secondary mu-btn-sm"
+                          onClick={() => handleToggleNote(n)}
+                        >
+                          {n.is_published ? 'Hide' : 'Show'}
+                        </button>
+                        <button
+                          type="button"
+                          className="mu-btn mu-btn-danger mu-btn-sm"
+                          onClick={() => handleDeleteNote(n)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {activeTab === 'notes' && (
+        <button
+          type="button"
+          className="mu-fab-btn"
+          onClick={() => setPublishModalOpen(true)}
+          aria-label="Upload Academic Note"
+        >
+          <FilePlus2 size={18} />
+          <span>Upload Note</span>
+        </button>
+      )}
+
+      {/* Upload / Publish Note Modal */}
+      {publishModalOpen && (
+        <div
+          className="mu-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="teacher-publish-title"
+        >
+          <div className="mu-modal">
             <div className="mu-card-header">
-              <h3 className="mu-card-title">
+              <h3 id="teacher-publish-title" className="mu-card-title">
                 <FilePlus2 size={18} />
                 Upload / Publish Academic Note
               </h3>
+              <button
+                type="button"
+                className="mu-btn mu-btn-secondary mu-btn-sm"
+                onClick={() => setPublishModalOpen(false)}
+              >
+                Cancel
+              </button>
             </div>
 
             {(overview?.subjects || []).length > 0 && (
               <div className="mu-field">
                 <label className="mu-label" htmlFor="tch-quick-subject">
-                  Quick-Select from My Registered Subjects (Optional)
+                  Quick-Select Registered Subject (Optional)
                 </label>
                 <select
                   id="tch-quick-subject"
@@ -732,24 +947,9 @@ export default function TeacherDashboard() {
 
               <div className="mu-field">
                 <label className="mu-label" htmlFor="tch-file">
-                  Upload File from Computer (PDF, DOCX, PPTX, Image — max 20MB)
+                  Upload File (All File Formats Supported — max 25MB)
                 </label>
-                <label
-                  htmlFor="tch-file"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.65rem',
-                    padding: '0.85rem 1rem',
-                    border: '1.5px dashed var(--border-strong)',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--surface-soft)',
-                    cursor: 'pointer',
-                    color: 'var(--magenta-800)',
-                    fontSize: '0.88rem',
-                    fontWeight: 600,
-                  }}
-                >
+                <label htmlFor="tch-file" className="mu-upload-dropzone">
                   <UploadCloud size={20} style={{ flexShrink: 0 }} />
                   <span>
                     {selectedFile
@@ -757,13 +957,13 @@ export default function TeacherDashboard() {
                           selectedFile.size /
                           (1024 * 1024)
                         ).toFixed(2)} MB)`
-                      : 'Click to select PDF / Notes file from your device'}
+                      : 'Click to select any file from your device'}
                   </span>
                 </label>
                 <input
                   id="tch-file"
                   type="file"
-                  accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.png,.jpg,.jpeg,.webp"
+                  accept="*/*"
                   style={{ display: 'none' }}
                   onChange={(e) =>
                     setSelectedFile(e.target.files?.[0] || null)
@@ -824,184 +1024,9 @@ export default function TeacherDashboard() {
                   : 'Publish Note'}
               </button>
             </form>
-          </section>
-        )}
-
-        {/* TAB 3: My Subjects (Multi-Department / Course / Year) */}
-        {activeTab === 'subjects' && (
-          <div className="mu-grid-2" style={{ alignItems: 'start' }}>
-            <section className="mu-card">
-              <div className="mu-card-header">
-                <h3 className="mu-card-title">
-                  <PlusCircle size={18} />
-                  Add Subject You Teach
-                </h3>
-              </div>
-              <form onSubmit={handleAddSubject}>
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="sub-dept">
-                    Department
-                  </label>
-                  <select
-                    id="sub-dept"
-                    className="mu-select"
-                    value={subjDept}
-                    onChange={(e) => setSubjDept(e.target.value)}
-                  >
-                    {departments.map((d) => (
-                      <option key={d.code} value={d.code}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="mu-grid-2" style={{ gap: '0.75rem' }}>
-                  <div className="mu-field">
-                    <label className="mu-label" htmlFor="sub-course">
-                      Course / Program
-                    </label>
-                    <select
-                      id="sub-course"
-                      className="mu-select"
-                      value={subjCourse}
-                      onChange={(e) => setSubjCourse(e.target.value)}
-                    >
-                      {courseOptions.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="mu-field">
-                    <label className="mu-label" htmlFor="sub-year">
-                      Year / Semester
-                    </label>
-                    <select
-                      id="sub-year"
-                      className="mu-select"
-                      value={subjYear}
-                      onChange={(e) => setSubjYear(e.target.value)}
-                    >
-                      {YEAR_OPTIONS.map((y) => (
-                        <option key={y} value={y}>
-                          {y}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="sub-name">
-                    Subject Name
-                  </label>
-                  <input
-                    id="sub-name"
-                    type="text"
-                    className="mu-input"
-                    placeholder="e.g. Database Management Systems"
-                    value={subjName}
-                    onChange={(e) => setSubjName(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="mu-btn mu-btn-primary mu-btn-full"
-                  disabled={addingSubject}
-                >
-                  {addingSubject ? 'Adding Subject...' : 'Save Subject'}
-                </button>
-              </form>
-            </section>
-
-            <section className="mu-card">
-              <div className="mu-card-header">
-                <h3 className="mu-card-title">
-                  <Layers size={18} />
-                  My Registered Subjects ({overview?.subjects?.length || 0})
-                </h3>
-              </div>
-
-              {(overview?.subjects || []).length === 0 ? (
-                <div className="mu-alert mu-alert-info">
-                  <span>
-                    Add the subjects you teach across courses & years. Students
-                    in those courses will see your name and subject!
-                  </span>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                  {(overview?.subjects || []).map((s) => (
-                    <div
-                      key={s.id}
-                      className="mu-note-card"
-                      style={{ padding: '0.85rem 1rem' }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '0.5rem',
-                        }}
-                      >
-                        <div>
-                          <div
-                            style={{
-                              fontWeight: 700,
-                              color: 'var(--magenta-800)',
-                              fontSize: '0.96rem',
-                            }}
-                          >
-                            {s.subject_name}
-                          </div>
-                          <div
-                            style={{
-                              display: 'flex',
-                              gap: '0.35rem',
-                              marginTop: '0.3rem',
-                              flexWrap: 'wrap',
-                            }}
-                          >
-                            <span className="mu-badge">{s.department_code}</span>
-                            <span className="mu-badge">{s.course_name}</span>
-                            <span className="mu-badge">{s.target_year}</span>
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: '0.35rem' }}>
-                          <button
-                            type="button"
-                            className="mu-btn mu-btn-primary mu-btn-sm"
-                            onClick={() => {
-                              applySavedSubject(s.id);
-                              setActiveTab('publish');
-                            }}
-                          >
-                            Add Note
-                          </button>
-                          <button
-                            type="button"
-                            className="mu-btn mu-btn-danger mu-btn-sm"
-                            onClick={() => handleDeleteSubject(s.id)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
           </div>
-        )}
-      </main>
+        </div>
+      )}
 
       {/* Internal Note + PDF/File Viewer Modal */}
       <NoteViewerModal note={viewNote} onClose={() => setViewNote(null)} />
@@ -1149,12 +1174,12 @@ export default function TeacherDashboard() {
 
               <div className="mu-field">
                 <label className="mu-label" htmlFor="edit-file">
-                  Replace / Upload File from Computer (Optional)
+                  Replace / Upload File from Computer (All Formats — Optional)
                 </label>
                 <input
                   id="edit-file"
                   type="file"
-                  accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.png,.jpg,.jpeg,.webp"
+                  accept="*/*"
                   className="mu-input"
                   onChange={(e) => setEditFile(e.target.files?.[0] || null)}
                 />

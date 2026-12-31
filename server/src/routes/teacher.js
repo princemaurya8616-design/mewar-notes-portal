@@ -1,23 +1,34 @@
 import express from 'express';
+import multer from 'multer';
 import path from 'node:path';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireStaffAuth, sanitizeStaffProfile } from '../middleware/auth.js';
+import { broadcastDepartmentEvent } from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
+import { fetchNoticesWithCompat } from '../utils/schemaCompat.js';
+import { uploadBufferToStorage } from '../utils/storageUpload.js';
 
 const router = express.Router();
 
-const ALLOWED_EXTENSIONS = new Set([
-  '.pdf',
-  '.doc',
-  '.docx',
-  '.ppt',
-  '.pptx',
-  '.txt',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.webp',
-]);
+const uploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
+function optionalSingleFileUpload(req, res, next) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.includes('multipart/form-data')) {
+    return next();
+  }
+  return uploadMiddleware.single('file')(req, res, (err) => {
+    if (err) {
+      return res
+        .status(400)
+        .json({ error: err.message || 'Invalid file upload.' });
+    }
+    return next();
+  });
+}
 
 const COURSE_OPTIONS = [
   'BCA',
@@ -59,7 +70,7 @@ router.get('/overview', async (req, res) => {
   try {
     const primaryDept = req.staff.department_code || 'GEN';
 
-    let notesQuery = req.supabaseUser
+    let notesQuery = supabaseAdmin
       .from('academic_notes')
       .select(
         'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, content_markdown, resource_url, uploaded_by, uploaded_by_name, is_published, created_at, updated_at'
@@ -70,12 +81,27 @@ router.get('/overview', async (req, res) => {
       notesQuery = notesQuery.eq('uploaded_by', req.staff.id);
     }
 
-    const nowIso = new Date().toISOString();
+    let syllabusQuery = supabaseAdmin
+      .from('academic_notes')
+      .select(
+        'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by, uploaded_by_name, is_published, created_at, updated_at'
+      )
+      .eq('unit_label', '__SYLLABUS__')
+      .order('created_at', { ascending: false });
+
+    if (req.staff.role === 'hod') {
+      syllabusQuery = syllabusQuery.eq('department_code', primaryDept);
+    } else if (req.staff.role === 'teacher') {
+      syllabusQuery = syllabusQuery.or(
+        `uploaded_by.eq.${req.staff.id},department_code.eq.${primaryDept}`
+      );
+    }
 
     const [
       { data: departments },
       { data: mySubjects, error: subjErr },
-      { data: ownNotes, error: ownNotesErr },
+      { data: ownRawNotes, error: ownNotesErr },
+      { data: syllabi, error: sylErr },
       { count: studentCount },
       { data: notices },
     ] = await Promise.all([
@@ -91,21 +117,26 @@ router.get('/overview', async (req, res) => {
         .eq('teacher_id', req.staff.id)
         .order('created_at', { ascending: false }),
       notesQuery,
+      syllabusQuery,
       supabaseAdmin
         .from('students')
         .select('id', { count: 'exact', head: true })
         .eq('department_code', primaryDept),
-      supabaseAdmin
-        .from('notices')
-        .select('id, title, message, audience, expires_at, created_by_name, created_at')
-        .eq('is_active', true)
-        .gt('expires_at', nowIso)
-        .in('audience', ['both', 'teachers_only'])
-        .order('created_at', { ascending: false }),
+      fetchNoticesWithCompat({
+        client: supabaseAdmin,
+        audienceFilter: ['both', 'teachers_only'],
+        departmentCode: primaryDept,
+        onlyActive: true,
+      }),
     ]);
 
     if (subjErr) throw subjErr;
     if (ownNotesErr) throw ownNotesErr;
+    if (sylErr) throw sylErr;
+
+    const ownNotes = (ownRawNotes || []).filter(
+      (n) => n.unit_label !== '__SYLLABUS__'
+    );
 
     const primaryDepartmentObj = (departments || []).find(
       (d) => d.code === primaryDept
@@ -119,11 +150,13 @@ router.get('/overview', async (req, res) => {
       subjects: mySubjects || [],
       stats: {
         departmentStudents: studentCount || 0,
-        publishedNotes: (ownNotes || []).filter((n) => n.is_published).length,
-        totalNotes: (ownNotes || []).length,
+        publishedNotes: ownNotes.filter((n) => n.is_published).length,
+        totalNotes: ownNotes.length,
         totalSubjects: (mySubjects || []).length,
+        totalSyllabi: (syllabi || []).length,
       },
-      notes: ownNotes || [],
+      notes: ownNotes,
+      syllabi: syllabi || [],
       notices: notices || [],
     });
   } catch (err) {
@@ -172,6 +205,7 @@ router.post('/subjects', async (req, res) => {
 
     if (error) throw error;
 
+    broadcastDepartmentEvent('subject_created', departmentCode, { subject });
     return res.status(201).json({ subject });
   } catch (err) {
     console.error('Add teacher subject error:', err?.message || err);
@@ -186,17 +220,54 @@ router.post('/subjects', async (req, res) => {
  */
 router.delete('/subjects/:id', async (req, res) => {
   try {
-    const { error } = await req.supabaseUser
+    const { data: deleted, error } = await req.supabaseUser
       .from('teacher_subjects')
       .delete()
       .eq('id', req.params.id)
-      .eq('teacher_id', req.staff.id);
+      .eq('teacher_id', req.staff.id)
+      .select('id, department_code')
+      .maybeSingle();
 
     if (error) throw error;
+    if (deleted) {
+      broadcastDepartmentEvent('subject_deleted', deleted.department_code, {
+        id: deleted.id,
+      });
+    }
     return res.json({ ok: true });
   } catch (err) {
     console.error('Delete teacher subject error:', err?.message || err);
     return res.status(500).json({ error: 'Failed to remove subject.' });
+  }
+});
+
+/**
+ * POST /api/teacher/notes/upload
+ * Fast same-origin multipart file upload supporting all file formats.
+ */
+router.post('/notes/upload', optionalSingleFileUpload, async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please select a file to upload.' });
+    }
+    const deptFolder = String(
+      req.body?.departmentCode || req.staff.department_code || 'GEN'
+    )
+      .trim()
+      .toUpperCase();
+    const uploaded = await uploadBufferToStorage({
+      folder: deptFolder,
+      ownerId: req.staff.id,
+      originalName: req.file.originalname,
+      contentType: req.file.mimetype,
+      buffer: req.file.buffer,
+    });
+    return res.json(uploaded);
+  } catch (err) {
+    console.error('Note direct upload error:', err?.message || err);
+    return res
+      .status(err.statusCode || 500)
+      .json({ error: err.message || 'Failed to upload file.' });
   }
 });
 
@@ -210,18 +281,12 @@ router.post('/notes/upload-url', async (req, res) => {
       return res.status(400).json({ error: 'File name is required.' });
     }
 
-    const ext = path.extname(rawFileName).toLowerCase();
-    if (!ALLOWED_EXTENSIONS.has(ext)) {
-      return res.status(400).json({
-        error:
-          'Unsupported file type. Allowed: PDF, DOC, DOCX, PPT, PPTX, TXT, PNG, JPG, WEBP.',
-      });
-    }
-
-    const baseName = path
-      .basename(rawFileName, ext)
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 60);
+    const ext = path.extname(rawFileName).toLowerCase() || '.bin';
+    const baseName =
+      path
+        .basename(rawFileName, path.extname(rawFileName))
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 60) || 'file';
     const deptFolder = String(
       req.body?.departmentCode || req.staff.department_code || 'GEN'
     )
@@ -252,6 +317,145 @@ router.post('/notes/upload-url', async (req, res) => {
     return res
       .status(500)
       .json({ error: err.message || 'Failed to prepare file upload.' });
+  }
+});
+
+/**
+ * POST /api/teacher/syllabus
+ * Supports ALL file formats via direct multipart upload (or URL) and broadcasts live.
+ */
+router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
+  try {
+    const departmentCode =
+      req.staff.role === 'hod'
+        ? req.staff.department_code
+        : String(req.body?.departmentCode || req.staff.department_code || 'GEN')
+            .trim()
+            .toUpperCase();
+    const courseFilter = String(req.body?.courseFilter || 'ALL')
+      .trim()
+      .toUpperCase();
+    const semester = String(req.body?.semester || '1 YEAR')
+      .trim()
+      .toUpperCase();
+    const summaryInput = String(req.body?.summary || '').trim();
+
+    let resourceUrl = String(req.body?.resourceUrl || '').trim() || null;
+    let fileName = null;
+
+    if (req.file) {
+      const uploaded = await uploadBufferToStorage({
+        folder: `syllabus/${departmentCode}`,
+        ownerId: req.staff.id,
+        originalName: req.file.originalname,
+        contentType: req.file.mimetype,
+        buffer: req.file.buffer,
+      });
+      resourceUrl = uploaded.publicUrl;
+      fileName = uploaded.fileName;
+    }
+
+    const rawTitle = String(req.body?.title || '').trim();
+    const title =
+      rawTitle ||
+      (fileName ? fileName.replace(/\.[^.]+$/, '') : `${courseFilter} ${semester} Syllabus`);
+
+    if (!resourceUrl) {
+      return res.status(400).json({
+        error: 'Please select a syllabus file (any format supported).',
+      });
+    }
+
+    const summary =
+      summaryInput || (fileName ? `File: ${fileName}` : 'Official Course Syllabus');
+
+    const { data: syllabus, error } = await supabaseAdmin
+      .from('academic_notes')
+      .insert({
+        title,
+        subject_name: 'Course Syllabus',
+        unit_label: '__SYLLABUS__',
+        course_filter: courseFilter,
+        semester,
+        department_code: departmentCode,
+        summary,
+        content_markdown: null,
+        resource_url: resourceUrl,
+        uploaded_by: req.staff.id,
+        uploaded_by_name:
+          req.staff.role === 'hod'
+            ? `${req.staff.display_name} (HOD)`
+            : req.staff.display_name,
+        is_published: true,
+      })
+      .select(
+        'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by, uploaded_by_name, is_published, created_at, updated_at'
+      )
+      .single();
+
+    if (error) throw error;
+
+    broadcastDepartmentEvent('syllabus_created', departmentCode, { syllabus });
+
+    await recordAuditLog({
+      actorStaffId: req.staff.id,
+      actorLoginId: req.staff.login_id,
+      actorRole: req.staff.role,
+      action: 'UPLOAD_SYLLABUS',
+      targetType: 'academic_notes',
+      targetId: syllabus.id,
+      metadata: {
+        title: syllabus.title,
+        departmentCode,
+        courseFilter,
+        semester,
+      },
+    });
+
+    return res.status(201).json({ syllabus });
+  } catch (err) {
+    console.error('Upload syllabus error:', err?.message || err);
+    return res
+      .status(err.statusCode || 500)
+      .json({ error: err.message || 'Failed to upload syllabus.' });
+  }
+});
+
+/**
+ * DELETE /api/teacher/syllabus/:id
+ */
+router.delete('/syllabus/:id', async (req, res) => {
+  try {
+    let query = supabaseAdmin
+      .from('academic_notes')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('unit_label', '__SYLLABUS__');
+
+    if (req.staff.role === 'teacher') {
+      query = query.eq('uploaded_by', req.staff.id);
+    } else if (req.staff.role === 'hod') {
+      query = query.eq('department_code', req.staff.department_code);
+    }
+
+    const { data: deleted, error } = await query
+      .select('id, department_code')
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!deleted) {
+      return res.status(404).json({
+        error: 'Syllabus not found or you do not have permission to remove it.',
+      });
+    }
+
+    broadcastDepartmentEvent('syllabus_deleted', deleted.department_code, {
+      id: deleted.id,
+    });
+    return res.json({ ok: true, id: deleted.id });
+  } catch (err) {
+    console.error('Delete syllabus error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to delete syllabus.' });
   }
 });
 
@@ -289,7 +493,7 @@ function validateNotePayload(body, fallbackDept) {
   return {
     title,
     subject_name: subjectName,
-    unit_label: unitLabel,
+    unit_label: unitLabel === '__SYLLABUS__' ? null : unitLabel,
     course_filter: courseFilter,
     semester,
     department_code: departmentCode,
@@ -310,7 +514,7 @@ router.post('/notes', async (req, res) => {
       req.staff.department_code || 'GEN'
     );
 
-    const { data: note, error } = await req.supabaseUser
+    const { data: note, error } = await supabaseAdmin
       .from('academic_notes')
       .insert({
         ...payload,
@@ -324,6 +528,8 @@ router.post('/notes', async (req, res) => {
       .single();
 
     if (error) throw error;
+
+    broadcastDepartmentEvent('note_created', note.department_code, { note });
 
     await recordAuditLog({
       actorStaffId: req.staff.id,
@@ -359,7 +565,7 @@ router.put('/notes/:id', async (req, res) => {
       req.staff.department_code || 'GEN'
     );
 
-    let query = req.supabaseUser
+    let query = supabaseAdmin
       .from('academic_notes')
       .update(payload)
       .eq('id', req.params.id);
@@ -382,6 +588,8 @@ router.put('/notes/:id', async (req, res) => {
         .status(404)
         .json({ error: 'Note not found or permission denied.' });
     }
+
+    broadcastDepartmentEvent('note_updated', note.department_code, { note });
 
     await recordAuditLog({
       actorStaffId: req.staff.id,
@@ -408,7 +616,7 @@ router.put('/notes/:id', async (req, res) => {
 router.patch('/notes/:id/toggle', async (req, res) => {
   try {
     const isPublished = Boolean(req.body?.isPublished);
-    let query = req.supabaseUser
+    let query = supabaseAdmin
       .from('academic_notes')
       .update({ is_published: isPublished })
       .eq('id', req.params.id);
@@ -430,6 +638,8 @@ router.patch('/notes/:id/toggle', async (req, res) => {
       return res.status(404).json({ error: 'Note not found.' });
     }
 
+    broadcastDepartmentEvent('note_updated', note.department_code, { note });
+
     return res.json({ note });
   } catch (err) {
     console.error('Toggle note error:', err?.message || err);
@@ -442,7 +652,7 @@ router.patch('/notes/:id/toggle', async (req, res) => {
  */
 router.delete('/notes/:id', async (req, res) => {
   try {
-    let query = req.supabaseUser
+    let query = supabaseAdmin
       .from('academic_notes')
       .delete()
       .eq('id', req.params.id);
@@ -453,13 +663,19 @@ router.delete('/notes/:id', async (req, res) => {
       query = query.eq('department_code', req.staff.department_code);
     }
 
-    const { data: deleted, error } = await query.select('id, title').maybeSingle();
+    const { data: deleted, error } = await query
+      .select('id, title, department_code')
+      .maybeSingle();
     if (error) throw error;
     if (!deleted) {
       return res.status(404).json({
         error: 'Note not found or you can only delete notes you uploaded.',
       });
     }
+
+    broadcastDepartmentEvent('note_deleted', deleted.department_code, {
+      id: deleted.id,
+    });
 
     await recordAuditLog({
       actorStaffId: req.staff.id,

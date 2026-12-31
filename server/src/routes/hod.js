@@ -1,7 +1,21 @@
 import express from 'express';
 import { supabaseAdmin } from '../config/supabase.js';
 import { requireStaffAuth, sanitizeStaffProfile } from '../middleware/auth.js';
+import {
+  broadcastDepartmentEvent,
+  broadcastNoticeCreated,
+  broadcastNoticeDeleted,
+} from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
+import {
+  applySelfTeacherFallback,
+  deleteNoticeWithCompat,
+  fetchNoticesWithCompat,
+  fetchStaffListWithCompat,
+  insertNoticeWithCompat,
+  isSchemaMismatchError,
+  setSelfTeacherFallback,
+} from '../utils/schemaCompat.js';
 import { provisionStaffAccount } from '../utils/staffProvisioning.js';
 
 const router = express.Router();
@@ -16,13 +30,14 @@ router.use(requireStaffAuth(['hod']));
 router.get('/overview', async (req, res) => {
   try {
     const deptCode = req.staff.department_code;
-
     const nowIso = new Date().toISOString();
 
     const [
       { data: department },
+      { data: departments },
       { data: teachers, error: teacherErr },
       { data: notes, error: notesErr },
+      { data: mySubjects },
       { count: studentCount },
       { data: notices },
     ] = await Promise.all([
@@ -31,47 +46,68 @@ router.get('/overview', async (req, res) => {
         .select('code, name, description')
         .eq('code', deptCode)
         .maybeSingle(),
-      req.supabaseUser
-        .from('staff_profiles')
-        .select(
-          'id, login_id, display_name, role, status, department_code, created_at'
-        )
-        .eq('role', 'teacher')
-        .eq('department_code', deptCode)
-        .order('created_at', { ascending: false }),
+      supabaseAdmin
+        .from('departments')
+        .select('code, name, description')
+        .order('name', { ascending: true }),
+      fetchStaffListWithCompat((cols) =>
+        req.supabaseUser
+          .from('staff_profiles')
+          .select(cols)
+          .eq('role', 'teacher')
+          .eq('department_code', deptCode)
+          .order('created_at', { ascending: false })
+      ),
       req.supabaseUser
         .from('academic_notes')
         .select(
-          'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by_name, is_published, created_at'
+          'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, content_markdown, resource_url, uploaded_by, uploaded_by_name, is_published, created_at'
         )
         .eq('department_code', deptCode)
+        .order('created_at', { ascending: false }),
+      req.supabaseUser
+        .from('teacher_subjects')
+        .select(
+          'id, teacher_id, teacher_name, department_code, course_name, target_year, subject_name, created_at'
+        )
+        .eq('teacher_id', req.staff.id)
         .order('created_at', { ascending: false }),
       req.supabaseUser
         .from('students')
         .select('id', { count: 'exact', head: true })
         .eq('department_code', deptCode),
-      supabaseAdmin
-        .from('notices')
-        .select('id, title, message, audience, expires_at, created_by_name, created_at')
-        .eq('is_active', true)
-        .gt('expires_at', nowIso)
-        .in('audience', ['both', 'teachers_only'])
-        .order('created_at', { ascending: false }),
+      fetchNoticesWithCompat({
+        client: supabaseAdmin,
+        audienceFilter: ['both', 'teachers_only'],
+        departmentCode: deptCode,
+        onlyActive: true,
+      }),
     ]);
 
     if (teacherErr) throw teacherErr;
     if (notesErr) throw notesErr;
 
+    const allRows = notes || [];
+    const studyNotes = allRows.filter((n) => n.unit_label !== '__SYLLABUS__');
+    const deptSyllabi = allRows.filter((n) => n.unit_label === '__SYLLABUS__');
+
+    const profileObj = sanitizeStaffProfile(req.staff);
+    const teacherList = (teachers || []).map(sanitizeStaffProfile);
+
     return res.json({
-      profile: sanitizeStaffProfile(req.staff),
+      profile: profileObj,
       department: department || { code: deptCode, name: deptCode },
+      departments: departments || [],
       stats: {
         departmentStudents: studentCount || 0,
-        departmentTeachers: (teachers || []).length,
-        departmentNotes: (notes || []).length,
+        departmentTeachers: teacherList.length + (profileObj.isTeacher ? 1 : 0),
+        departmentNotes: studyNotes.length,
+        departmentSyllabi: deptSyllabi.length,
       },
-      teachers: (teachers || []).map(sanitizeStaffProfile),
-      notes: notes || [],
+      teachers: teacherList,
+      subjects: mySubjects || [],
+      notes: studyNotes,
+      syllabi: deptSyllabi,
       notices: notices || [],
     });
   } catch (err) {
@@ -81,9 +117,162 @@ router.get('/overview', async (req, res) => {
 });
 
 /**
+ * PATCH /api/hod/self-teacher
+ * Allows HOD to self-assign or unassign themselves as teaching faculty in their department
+ * while preserving their HOD role and privileges.
+ */
+router.patch('/self-teacher', async (req, res) => {
+  try {
+    const isTeacher = Boolean(req.body?.isTeacher);
+
+    let { data: updated, error } = await supabaseAdmin
+      .from('staff_profiles')
+      .update({ is_teacher: isTeacher })
+      .eq('id', req.staff.id)
+      .eq('role', 'hod')
+      .select(
+        'id, login_id, display_name, role, is_teacher, status, department_code, created_at'
+      )
+      .single();
+
+    if (error && isSchemaMismatchError(error)) {
+      setSelfTeacherFallback(req.staff.id, isTeacher);
+      if (req.staff.auth_user_id && supabaseAdmin?.auth?.admin?.updateUserById) {
+        await supabaseAdmin.auth.admin
+          .updateUserById(req.staff.auth_user_id, {
+            user_metadata: {
+              login_id: req.staff.login_id,
+              display_name: req.staff.display_name,
+              role: req.staff.role,
+              department_code: req.staff.department_code,
+              is_teacher: isTeacher,
+            },
+          })
+          .catch(() => {});
+      }
+      updated = applySelfTeacherFallback({
+        ...req.staff,
+        is_teacher: isTeacher,
+      });
+      error = null;
+    }
+
+    if (error) throw error;
+
+    await recordAuditLog({
+      actorStaffId: req.staff.id,
+      actorLoginId: req.staff.login_id,
+      actorRole: req.staff.role,
+      action: isTeacher ? 'HOD_SELF_ASSIGN_TEACHER' : 'HOD_SELF_UNASSIGN_TEACHER',
+      targetType: 'staff_profiles',
+      targetId: req.staff.id,
+      metadata: { departmentCode: req.staff.department_code, isTeacher },
+    });
+
+    return res.json({ profile: sanitizeStaffProfile(updated) });
+  } catch (err) {
+    console.error('HOD self-teacher toggle error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to update teaching status.' });
+  }
+});
+
+/**
+ * POST /api/hod/notices
+ * Draft & publish a Normal or Emergency notice strictly scoped to HOD's own department.
+ * Audience: 'teachers_only' OR 'both' (Teachers & Students in HOD's department).
+ */
+router.post('/notices', async (req, res) => {
+  try {
+    const title = String(req.body?.title || '').trim();
+    const message = String(req.body?.message || '').trim();
+    const audience = String(req.body?.audience || 'both').trim().toLowerCase();
+    const isEmergency = Boolean(req.body?.isEmergency);
+    const durationHours = Number(req.body?.durationHours || 24);
+
+    if (!title || !message) {
+      return res
+        .status(400)
+        .json({ error: 'Notice Title and Message are required.' });
+    }
+
+    if (!['both', 'teachers_only'].includes(audience)) {
+      return res.status(400).json({ error: 'Invalid notice audience.' });
+    }
+
+    const hours = Math.max(0.25, Math.min(durationHours || 24, 720));
+    const expiresAtDate = new Date(Date.now() + hours * 60 * 60 * 1000);
+
+    const { data: notice, error } = await insertNoticeWithCompat({
+      client: supabaseAdmin,
+      payload: {
+        title,
+        message,
+        audience,
+        department_code: req.staff.department_code,
+        is_emergency: isEmergency,
+        expires_at: expiresAtDate.toISOString(),
+        is_active: true,
+        created_by: req.staff.id,
+        created_by_name: `${req.staff.display_name} (HOD ${req.staff.department_code})`,
+      },
+    });
+
+    if (error) throw error;
+
+    broadcastNoticeCreated(notice);
+
+    await recordAuditLog({
+      actorStaffId: req.staff.id,
+      actorLoginId: req.staff.login_id,
+      actorRole: req.staff.role,
+      action: isEmergency ? 'HOD_PUBLISH_EMERGENCY_NOTICE' : 'HOD_PUBLISH_NOTICE',
+      targetType: 'notices',
+      targetId: notice.id,
+      metadata: {
+        departmentCode: req.staff.department_code,
+        audience,
+        isEmergency,
+      },
+    });
+
+    return res.status(201).json({ notice });
+  } catch (err) {
+    console.error('HOD publish notice error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to publish department notice.' });
+  }
+});
+
+/**
+ * DELETE /api/hod/notices/:id
+ * HOD can only delete notices belonging to their own department.
+ */
+router.delete('/notices/:id', async (req, res) => {
+  try {
+    const { data: deleted, error } = await deleteNoticeWithCompat({
+      client: supabaseAdmin,
+      noticeId: req.params.id,
+      departmentCode: req.staff.department_code,
+      actorStaffId: req.staff.id,
+    });
+
+    if (error) throw error;
+    if (!deleted) {
+      return res.status(404).json({
+        error: 'Department notice not found or cannot be deleted by HOD.',
+      });
+    }
+
+    broadcastNoticeDeleted(deleted.id, req.staff.department_code);
+    return res.json({ ok: true, id: deleted.id });
+  } catch (err) {
+    console.error('HOD delete notice error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to delete department notice.' });
+  }
+});
+
+/**
  * POST /api/hod/teachers
  * HOD can create Teacher accounts ONLY for their own assigned department.
- * Any role or cross-department parameter in req.body is ignored/rejected.
  */
 router.post('/teachers', async (req, res) => {
   try {
@@ -112,6 +301,9 @@ router.post('/teachers', async (req, res) => {
       departmentCode: req.staff.department_code,
     });
 
+    broadcastDepartmentEvent('staff_updated', req.staff.department_code, {
+      teacher: created,
+    });
     return res.status(201).json({ teacher: created });
   } catch (err) {
     return res
@@ -122,7 +314,6 @@ router.post('/teachers', async (req, res) => {
 
 /**
  * PATCH /api/hod/teachers/:id/status
- * Activate/deactivate a Teacher in the HOD's own department.
  */
 router.patch('/teachers/:id/status', async (req, res) => {
   try {
@@ -133,16 +324,31 @@ router.patch('/teachers/:id/status', async (req, res) => {
       return res.status(400).json({ error: 'Invalid status value.' });
     }
 
-    const { data: updated, error } = await req.supabaseUser
+    let { data: updated, error } = await req.supabaseUser
       .from('staff_profiles')
       .update({ status: nextStatus })
       .eq('id', targetId)
       .eq('role', 'teacher')
       .eq('department_code', req.staff.department_code)
       .select(
-        'id, login_id, display_name, role, status, department_code, created_at'
+        'id, login_id, display_name, role, is_teacher, status, department_code, created_at'
       )
       .maybeSingle();
+
+    if (error && isSchemaMismatchError(error)) {
+      const fb = await req.supabaseUser
+        .from('staff_profiles')
+        .update({ status: nextStatus })
+        .eq('id', targetId)
+        .eq('role', 'teacher')
+        .eq('department_code', req.staff.department_code)
+        .select(
+          'id, login_id, display_name, role, status, department_code, created_at'
+        )
+        .maybeSingle();
+      updated = fb.data ? applySelfTeacherFallback(fb.data) : null;
+      error = fb.error;
+    }
 
     if (error) throw error;
     if (!updated) {
@@ -161,6 +367,9 @@ router.patch('/teachers/:id/status', async (req, res) => {
       metadata: { status: nextStatus, departmentCode: req.staff.department_code },
     });
 
+    broadcastDepartmentEvent('staff_updated', req.staff.department_code, {
+      teacher: sanitizeStaffProfile(updated),
+    });
     return res.json({ teacher: sanitizeStaffProfile(updated) });
   } catch (err) {
     console.error('HOD update teacher status error:', err?.message || err);
@@ -170,7 +379,6 @@ router.patch('/teachers/:id/status', async (req, res) => {
 
 /**
  * POST /api/hod/teachers/:id/reset-password
- * Resets password for a Teacher strictly within the HOD's department.
  */
 router.post('/teachers/:id/reset-password', async (req, res) => {
   try {
@@ -221,17 +429,25 @@ router.post('/teachers/:id/reset-password', async (req, res) => {
 
 /**
  * DELETE /api/hod/notes/:id
- * HOD can remove a note in their own department (enforced by RLS).
  */
 router.delete('/notes/:id', async (req, res) => {
   try {
-    const { error } = await req.supabaseUser
+    const { data: deleted, error } = await req.supabaseUser
       .from('academic_notes')
       .delete()
       .eq('id', req.params.id)
-      .eq('department_code', req.staff.department_code);
+      .eq('department_code', req.staff.department_code)
+      .select('id, unit_label, department_code')
+      .maybeSingle();
 
     if (error) throw error;
+    if (deleted) {
+      broadcastDepartmentEvent(
+        deleted.unit_label === '__SYLLABUS__' ? 'syllabus_deleted' : 'note_deleted',
+        deleted.department_code,
+        { id: deleted.id }
+      );
+    }
     return res.json({ ok: true });
   } catch (err) {
     console.error('HOD delete note error:', err?.message || err);
@@ -241,7 +457,6 @@ router.delete('/notes/:id', async (req, res) => {
 
 /**
  * GET /api/hod/students
- * Search students strictly in the HOD's department.
  */
 router.get('/students', async (req, res) => {
   try {
