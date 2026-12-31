@@ -14,6 +14,7 @@ import {
   Home,
   KeyRound,
   Layers,
+  MessageSquare,
   Paperclip,
   Plus,
   PlusCircle,
@@ -32,6 +33,7 @@ import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
+import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
 import { uploadFileDirect } from '../utils/fileUpload.js';
@@ -93,6 +95,7 @@ export default function HodDashboard() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
+  const realtime = useRealtimeMessages();
 
   // Faculty roster & Floating Add Teacher Modal
   const [teacherSearch, setTeacherSearch] = useState('');
@@ -475,6 +478,7 @@ export default function HodDashboard() {
 
   const navItems = [
     { id: 'home', label: 'Home' },
+    { id: 'chat', label: 'Chat' },
     {
       id: 'teachers',
       label: `Faculty Roster (${overview?.stats?.departmentTeachers ?? 0})`,
@@ -484,6 +488,7 @@ export default function HodDashboard() {
 
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
     {
       id: 'teachers',
       label: 'Faculty',
@@ -500,7 +505,7 @@ export default function HodDashboard() {
   ];
 
   const activeNoticesCount = overview?.notices?.length || 0;
-  const isHomeFullScreen = activeTab === 'home';
+  const isHomeFullScreen = activeTab === 'home' || activeTab === 'chat';
 
   return (
     <div
@@ -514,8 +519,8 @@ export default function HodDashboard() {
         activeNav={activeTab}
         onSelectNav={setActiveTab}
         hideTopNav
-        onOpenNotifications={() => setActiveTab('home')}
-        isNotificationsActive={activeTab === 'home'}
+        onOpenNotifications={() => setActiveTab('chat')}
+        isNotificationsActive={activeTab === 'chat'}
         notificationCount={activeNoticesCount}
         onOpenProfile={() => setActiveTab('profile')}
         isProfileActive={activeTab === 'profile'}
@@ -537,13 +542,29 @@ export default function HodDashboard() {
           </div>
         )}
 
-        {/* PAGE 1 (DEFAULT HOME): Full-Screen Live Channel */}
+        {/* PAGE 1 (DEFAULT HOME): Compose & Department Info */}
         {activeTab === 'home' && (
           <NotificationChatBoard
             departmentCode={dept?.code}
             departmentName={dept?.name}
             canDraftDepartmentNotice
             fullScreen
+            mode="home"
+            realtimeState={realtime}
+            onOpenChatTab={() => setActiveTab('chat')}
+            onNoticesChanged={() => loadOverview({ silent: true })}
+          />
+        )}
+
+        {/* DEDICATED CHAT VIEW: All Staff & Own Messages */}
+        {activeTab === 'chat' && (
+          <NotificationChatBoard
+            departmentCode={dept?.code}
+            departmentName={dept?.name}
+            canDraftDepartmentNotice
+            fullScreen
+            mode="chat"
+            realtimeState={realtime}
             onNoticesChanged={() => loadOverview({ silent: true })}
           />
         )}
@@ -593,7 +614,7 @@ export default function HodDashboard() {
               </div>
             </section>
 
-            <section className="mu-stats-grid">
+            <section className="mu-stats-grid mu-stats-grid-3">
               <div className="mu-stat-card">
                 <div className="mu-stat-label">Department Students</div>
                 <div className="mu-stat-value">
@@ -625,10 +646,10 @@ export default function HodDashboard() {
                 <button
                   type="button"
                   className="mu-btn mu-btn-primary"
-                  onClick={() => setActiveTab('home')}
+                  onClick={() => setActiveTab('chat')}
                 >
                   <Bell size={15} />
-                  Open Home Chat
+                  Open Live Chat
                 </button>
                 <button
                   type="button"
@@ -667,7 +688,7 @@ export default function HodDashboard() {
               </div>
 
               <div className="mu-roster-actions">
-                <div className="mu-input-wrap" style={{ minWidth: 210 }}>
+                <div className="mu-input-wrap mu-roster-search-wrap">
                   <input
                     type="search"
                     className="mu-input mu-input-with-icon"
@@ -709,7 +730,7 @@ export default function HodDashboard() {
               </div>
             </div>
 
-            <div className="mu-table-wrap">
+            <div className="mu-table-wrap mu-hod-roster-table-wrap">
               <table className="mu-table">
                 <thead>
                   <tr>
@@ -808,6 +829,104 @@ export default function HodDashboard() {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile Stacked Faculty Cards */}
+            <div className="mu-hod-roster-cards">
+              {isSelfTeacher && profile && (
+                <article className="mu-hod-faculty-card is-self">
+                  <div className="mu-hod-faculty-card-top">
+                    <div className="mu-ca-staff-identity">
+                      <span className="mu-ca-staff-name">
+                        {profile.displayName}
+                      </span>
+                      <span className="mu-ca-mono-id">{profile.loginId}</span>
+                    </div>
+                    <span className="mu-badge mu-badge-active">active</span>
+                  </div>
+
+                  <div className="mu-hod-faculty-card-meta">
+                    <span className="mu-badge mu-badge-active">
+                      HOD + Teaching Faculty
+                    </span>
+                  </div>
+
+                  <div className="mu-hod-faculty-card-actions">
+                    <button
+                      type="button"
+                      className="mu-btn mu-btn-primary mu-btn-sm"
+                      onClick={() => setActiveTab('notes')}
+                    >
+                      Manage My Notes
+                    </button>
+                    <button
+                      type="button"
+                      className="mu-btn mu-btn-secondary mu-btn-sm"
+                      onClick={handleToggleSelfTeacher}
+                      disabled={togglingSelfTeacher}
+                    >
+                      Unassign Self
+                    </button>
+                  </div>
+                </article>
+              )}
+
+              {filteredTeachers.length === 0 && !isSelfTeacher ? (
+                <div className="mu-alert mu-alert-info" style={{ marginBottom: 0 }}>
+                  <span>
+                    No teachers found in {dept?.code}. Tap{' '}
+                    <strong>Add Teacher</strong> above to create one.
+                  </span>
+                </div>
+              ) : (
+                filteredTeachers.map((t) => (
+                  <article key={t.id} className="mu-hod-faculty-card">
+                    <div className="mu-hod-faculty-card-top">
+                      <div className="mu-ca-staff-identity">
+                        <span className="mu-ca-staff-name">
+                          {t.displayName}
+                        </span>
+                        <span className="mu-ca-mono-id">{t.loginId}</span>
+                      </div>
+                      <span
+                        className={`mu-badge ${
+                          t.status === 'active'
+                            ? 'mu-badge-active'
+                            : 'mu-badge-inactive'
+                        }`}
+                      >
+                        {t.status}
+                      </span>
+                    </div>
+
+                    <div className="mu-hod-faculty-card-meta">
+                      <span className="mu-badge">Teacher</span>
+                    </div>
+
+                    <div className="mu-hod-faculty-card-actions">
+                      <button
+                        type="button"
+                        className="mu-btn mu-btn-secondary mu-btn-sm mu-hod-mobile-status-btn"
+                        onClick={() => handleToggleTeacher(t)}
+                      >
+                        {t.status === 'active' ? 'Deactivate' : 'Activate'}
+                      </button>
+                      <button
+                        type="button"
+                        className="mu-btn mu-btn-secondary mu-btn-sm"
+                        title="Reset Teacher Password"
+                        onClick={() => {
+                          setResetTarget(t);
+                          setNewPassword('');
+                        }}
+                      >
+                        <KeyRound size={14} />
+                        <span>Reset Password</span>
+                      </button>
+                    </div>
+                  </article>
+                ))
+              )}
             </div>
           </section>
         )}
@@ -950,7 +1069,7 @@ export default function HodDashboard() {
                 </h3>
 
                 <div className="mu-roster-actions">
-                  <div className="mu-input-wrap" style={{ minWidth: 210 }}>
+                  <div className="mu-input-wrap mu-roster-search-wrap">
                     <input
                       type="search"
                       className="mu-input mu-input-with-icon"
@@ -1114,11 +1233,11 @@ export default function HodDashboard() {
         )}
       </main>
 
-      {/* Floating Add Teacher Button (Faculty Roster Page) */}
+      {/* Floating Add Teacher Button (Desktop Only — Inline button used on Mobile) */}
       {activeTab === 'teachers' && (
         <button
           type="button"
-          className="mu-fab-btn"
+          className="mu-fab-btn mu-fab-desktop-only"
           onClick={() => setAddTeacherOpen(true)}
           aria-label="Create Teacher Account"
         >
@@ -1127,11 +1246,11 @@ export default function HodDashboard() {
         </button>
       )}
 
-      {/* Floating Publish Note Button (Notes Page when Self-Assigned as Teacher) */}
+      {/* Floating Publish Note Button (Desktop Only — Inline button used on Mobile) */}
       {activeTab === 'notes' && isSelfTeacher && (
         <button
           type="button"
-          className="mu-fab-btn"
+          className="mu-fab-btn mu-fab-desktop-only"
           onClick={() => setPublishModalOpen(true)}
           aria-label="Publish Academic Note"
         >

@@ -11,6 +11,7 @@ import {
   FilePlus2,
   Home,
   Layers,
+  MessageSquare,
   Paperclip,
   PlusCircle,
   Search,
@@ -25,6 +26,7 @@ import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
+import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
 import { uploadFileDirect } from '../utils/fileUpload.js';
@@ -70,6 +72,7 @@ export default function TeacherDashboard() {
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   // Strictly 2 pages: 'home' (Notifications & Live Chat) and 'notes' (Notes & Subjects Manager)
   const [activeTab, setActiveTab] = useState('home');
+  const realtime = useRealtimeMessages();
   const [searchQuery, setSearchQuery] = useState('');
   const [subjectsDrawerOpen, setSubjectsDrawerOpen] = useState(false);
 
@@ -354,6 +357,7 @@ export default function TeacherDashboard() {
 
   const navItems = [
     { id: 'home', label: 'Home' },
+    { id: 'chat', label: 'Chat' },
     { id: 'notes', label: `Notes Manager (${overview?.notes?.length || 0})` },
   ];
 
@@ -362,6 +366,7 @@ export default function TeacherDashboard() {
 
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
     {
       id: 'notes',
       label: 'Notes',
@@ -372,7 +377,7 @@ export default function TeacherDashboard() {
   ];
 
   const activeNoticesCount = overview?.notices?.length || 0;
-  const isHomeFullScreen = activeTab === 'home';
+  const isHomeFullScreen = activeTab === 'home' || activeTab === 'chat';
 
   return (
     <div
@@ -386,8 +391,8 @@ export default function TeacherDashboard() {
         activeNav={activeTab}
         onSelectNav={setActiveTab}
         hideTopNav
-        onOpenNotifications={() => setActiveTab('home')}
-        isNotificationsActive={activeTab === 'home'}
+        onOpenNotifications={() => setActiveTab('chat')}
+        isNotificationsActive={activeTab === 'chat'}
         notificationCount={activeNoticesCount}
         onOpenProfile={() => setActiveTab('profile')}
         isProfileActive={activeTab === 'profile'}
@@ -409,12 +414,26 @@ export default function TeacherDashboard() {
           </div>
         )}
 
-        {/* PAGE 1 (DEFAULT HOME): Full-Screen Live Channel */}
+        {/* PAGE 1 (DEFAULT HOME): Compose & Department Info */}
         {activeTab === 'home' && (
           <NotificationChatBoard
             departmentCode={overview?.department?.code}
             departmentName={overview?.department?.name}
             fullScreen
+            mode="home"
+            realtimeState={realtime}
+            onOpenChatTab={() => setActiveTab('chat')}
+          />
+        )}
+
+        {/* DEDICATED CHAT VIEW: All Staff & Own Messages */}
+        {activeTab === 'chat' && (
+          <NotificationChatBoard
+            departmentCode={overview?.department?.code}
+            departmentName={overview?.department?.name}
+            fullScreen
+            mode="chat"
+            realtimeState={realtime}
           />
         )}
 
@@ -452,7 +471,7 @@ export default function TeacherDashboard() {
               </div>
             </section>
 
-            <section className="mu-stats-grid">
+            <section className="mu-stats-grid mu-stats-grid-3">
               <div className="mu-stat-card">
                 <div className="mu-stat-label">My Subjects</div>
                 <div className="mu-stat-value">
@@ -484,10 +503,10 @@ export default function TeacherDashboard() {
                 <button
                   type="button"
                   className="mu-btn mu-btn-primary"
-                  onClick={() => setActiveTab('home')}
+                  onClick={() => setActiveTab('chat')}
                 >
                   <Bell size={15} />
-                  Open Home Chat
+                  Open Live Chat
                 </button>
                 <button
                   type="button"
@@ -633,7 +652,7 @@ export default function TeacherDashboard() {
                   My Uploaded Notes ({filteredNotes.length})
                 </h3>
                 <div className="mu-roster-actions">
-                  <div className="mu-input-wrap" style={{ minWidth: 210 }}>
+                  <div className="mu-input-wrap mu-roster-search-wrap">
                     <input
                       type="search"
                       className="mu-input mu-input-with-icon"
@@ -804,7 +823,7 @@ export default function TeacherDashboard() {
       {activeTab === 'notes' && (
         <button
           type="button"
-          className="mu-fab-btn"
+          className="mu-fab-btn mu-fab-desktop-only"
           onClick={() => setPublishModalOpen(true)}
           aria-label="Upload Academic Note"
         >

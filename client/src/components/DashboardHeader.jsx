@@ -63,7 +63,9 @@ export default function DashboardHeader({
   return (
     <header className="mu-navbar">
       <div className="mu-brand">
-        <UniversityCrest size={40} />
+        <div className="mu-brand-crest-wrap">
+          <UniversityCrest size={40} />
+        </div>
         <div className="mu-brand-text">
           <span className="mu-brand-title font-serif">
             Mewar University Notes Portal

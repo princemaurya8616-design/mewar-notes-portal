@@ -14,6 +14,7 @@ import {
   Home,
   KeyRound,
   Megaphone,
+  MessageSquare,
   RefreshCw,
   Search,
   Shield,
@@ -28,6 +29,7 @@ import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
+import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 
 const UNIVERSITY_FACULTIES = [
@@ -110,6 +112,7 @@ export default function ChiefAdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
+  const realtime = useRealtimeMessages();
 
   // Create HOD / Teacher form state (auto-generates Employee ID & Password)
   const [role, setRole] = useState('teacher');
@@ -545,6 +548,7 @@ export default function ChiefAdminDashboard() {
 
   const navItems = [
     { id: 'home', label: 'Home' },
+    { id: 'chat', label: 'Chat' },
     { id: 'staff', label: 'HOD & Staff' },
     { id: 'departments', label: 'Departments' },
     { id: 'manage-departments', label: 'Manage Depts' },
@@ -555,6 +559,7 @@ export default function ChiefAdminDashboard() {
 
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'staff', label: 'Staff', icon: UserPlus },
     { id: 'departments', label: 'Depts', icon: Building2 },
     { id: 'manage-departments', label: 'Manage', icon: SlidersHorizontal },
@@ -569,7 +574,7 @@ export default function ChiefAdminDashboard() {
     { id: 'profile', label: 'Profile', icon: UserCircle2 },
   ];
 
-  const isHomeFullScreen = activeTab === 'home';
+  const isHomeFullScreen = activeTab === 'home' || activeTab === 'chat';
 
   return (
     <div
@@ -583,8 +588,8 @@ export default function ChiefAdminDashboard() {
         activeNav={activeTab}
         onSelectNav={setActiveTab}
         hideTopNav
-        onOpenNotifications={() => setActiveTab('home')}
-        isNotificationsActive={activeTab === 'home'}
+        onOpenNotifications={() => setActiveTab('chat')}
+        isNotificationsActive={activeTab === 'chat'}
         notificationCount={overview?.notices?.length || 0}
         onOpenProfile={() => setActiveTab('profile')}
         isProfileActive={activeTab === 'profile'}
@@ -610,6 +615,19 @@ export default function ChiefAdminDashboard() {
           <NotificationChatBoard
             departments={overview?.departments || []}
             fullScreen
+            mode="home"
+            realtimeState={realtime}
+            onOpenChatTab={() => setActiveTab('chat')}
+            onNoticesChanged={loadOverview}
+          />
+        )}
+
+        {activeTab === 'chat' && (
+          <NotificationChatBoard
+            departments={overview?.departments || []}
+            fullScreen
+            mode="chat"
+            realtimeState={realtime}
             onNoticesChanged={loadOverview}
           />
         )}
@@ -672,10 +690,10 @@ export default function ChiefAdminDashboard() {
                 <button
                   type="button"
                   className="mu-btn mu-btn-primary"
-                  onClick={() => setActiveTab('home')}
+                  onClick={() => setActiveTab('chat')}
                 >
                   <Bell size={15} />
-                  Open Home Chat
+                  Open Live Chat
                 </button>
                 <button
                   type="button"
@@ -707,8 +725,8 @@ export default function ChiefAdminDashboard() {
         )}
 
         {activeTab === 'staff' && (
-          <div className="mu-grid-2">
-            <section className="mu-card">
+          <div className="mu-ca-staff-grid">
+            <section className="mu-card mu-ca-provision-card">
               <div className="mu-card-header">
                 <h3 className="mu-card-title">
                   <UserPlus size={18} />
@@ -730,9 +748,9 @@ export default function ChiefAdminDashboard() {
                     Shareable Login Credentials ({createdCreds.displayName}):
                   </div>
                   <div style={{ fontSize: '0.84rem' }}>
-                    Employee Login ID: <strong>{createdCreds.loginId}</strong>
+                    Employee Login ID: <strong className="mu-ca-mono-id">{createdCreds.loginId}</strong>
                     <br />
-                    Password: <strong>{createdCreds.password}</strong>
+                    Password: <strong className="mu-ca-mono-id">{createdCreds.password}</strong>
                   </div>
                   <button
                     type="button"
@@ -750,60 +768,48 @@ export default function ChiefAdminDashboard() {
               )}
 
               <form onSubmit={handleCreateStaff}>
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="ca-role">
-                    Assigned Role
-                  </label>
-                  <select
-                    id="ca-role"
-                    className="mu-select"
-                    value={role}
-                    onChange={(e) => {
-                      const nextRole = e.target.value;
-                      setRole(nextRole);
-                      regenerateCreds(nextRole, departmentCode);
-                    }}
-                  >
-                    <option value="teacher">Teacher / Faculty</option>
-                    <option value="hod">Head of Department (HOD)</option>
-                  </select>
-                </div>
+                <div className="mu-ca-form-pair">
+                  <div className="mu-field">
+                    <label className="mu-label" htmlFor="ca-role">
+                      Assigned Role
+                    </label>
+                    <select
+                      id="ca-role"
+                      className="mu-select"
+                      value={role}
+                      onChange={(e) => {
+                        const nextRole = e.target.value;
+                        setRole(nextRole);
+                        regenerateCreds(nextRole, departmentCode);
+                      }}
+                    >
+                      <option value="teacher">Teacher / Faculty</option>
+                      <option value="hod">Head of Department (HOD)</option>
+                    </select>
+                  </div>
 
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="ca-dept">
-                    Department
-                  </label>
-                  <select
-                    id="ca-dept"
-                    className="mu-select"
-                    value={departmentCode}
-                    onChange={(e) => {
-                      const nextDept = e.target.value;
-                      setDepartmentCode(nextDept);
-                      regenerateCreds(role, nextDept);
-                    }}
-                    required
-                  >
-                    {(overview?.departments || []).map((d) => (
-                      <option key={d.code} value={d.code}>
-                        {d.name} ({d.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="ca-login-id">
-                    Auto-Generated Employee Login ID
-                  </label>
-                  <input
-                    id="ca-login-id"
-                    type="text"
-                    className="mu-input"
-                    value={loginId}
-                    onChange={(e) => setLoginId(e.target.value.toUpperCase())}
-                    required
-                  />
+                  <div className="mu-field">
+                    <label className="mu-label" htmlFor="ca-dept">
+                      Department
+                    </label>
+                    <select
+                      id="ca-dept"
+                      className="mu-select"
+                      value={departmentCode}
+                      onChange={(e) => {
+                        const nextDept = e.target.value;
+                        setDepartmentCode(nextDept);
+                        regenerateCreds(role, nextDept);
+                      }}
+                      required
+                    >
+                      {(overview?.departments || []).map((d) => (
+                        <option key={d.code} value={d.code}>
+                          {d.name} ({d.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div className="mu-field">
@@ -821,29 +827,49 @@ export default function ChiefAdminDashboard() {
                   />
                 </div>
 
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="ca-pass">
-                    Initial Password (min 8 chars)
-                  </label>
-                  <div className="mu-input-wrap">
+                <div className="mu-ca-creds-box">
+                  <div className="mu-ca-creds-box-title">
+                    Generated Login Credentials
+                  </div>
+
+                  <div className="mu-field">
+                    <label className="mu-label" htmlFor="ca-login-id">
+                      Auto-Generated Employee Login ID
+                    </label>
                     <input
-                      id="ca-pass"
-                      type={showPassword ? 'text' : 'password'}
-                      className="mu-input mu-input-with-icon"
-                      placeholder="Strong initial password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      minLength={8}
+                      id="ca-login-id"
+                      type="text"
+                      className="mu-input mu-ca-mono-input"
+                      value={loginId}
+                      onChange={(e) => setLoginId(e.target.value.toUpperCase())}
                       required
                     />
-                    <button
-                      type="button"
-                      className="mu-icon-btn"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label="Toggle password visibility"
-                    >
-                      {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-                    </button>
+                  </div>
+
+                  <div className="mu-field" style={{ marginBottom: 0 }}>
+                    <label className="mu-label" htmlFor="ca-pass">
+                      Initial Password (min 8 chars)
+                    </label>
+                    <div className="mu-input-wrap">
+                      <input
+                        id="ca-pass"
+                        type={showPassword ? 'text' : 'password'}
+                        className="mu-input mu-input-with-icon mu-ca-mono-input"
+                        placeholder="Strong initial password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        minLength={8}
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="mu-icon-btn"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label="Toggle password visibility"
+                      >
+                        {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -857,7 +883,7 @@ export default function ChiefAdminDashboard() {
               </form>
             </section>
 
-            <section className="mu-card">
+            <section className="mu-card mu-ca-accounts-card">
               <div className="mu-card-header">
                 <h3 className="mu-card-title">
                   <Users size={18} />
@@ -865,27 +891,33 @@ export default function ChiefAdminDashboard() {
                 </h3>
               </div>
 
-              <div className="mu-table-wrap">
-                <table className="mu-table">
+              {/* Tablet & Desktop 5-Column Clean Table */}
+              <div className="mu-table-wrap mu-ca-staff-table-wrap">
+                <table className="mu-table mu-ca-staff-table">
                   <thead>
                     <tr>
-                      <th>Login ID</th>
-                      <th>Name</th>
+                      <th>Staff Member &amp; Login ID</th>
                       <th>Role</th>
                       <th>Dept</th>
                       <th>Status</th>
-                      <th>Actions</th>
+                      <th className="mu-ca-th-actions">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {(overview?.staff || []).map((s) => (
                       <tr key={s.id}>
-                        <td style={{ fontWeight: 700 }}>{s.loginId}</td>
-                        <td>{s.displayName}</td>
                         <td>
-                          <span className="mu-badge">{s.role}</span>
+                          <div className="mu-ca-staff-identity">
+                            <span className="mu-ca-staff-name">{s.displayName}</span>
+                            <span className="mu-ca-mono-id">{s.loginId}</span>
+                          </div>
                         </td>
-                        <td>{s.departmentCode || 'ALL'}</td>
+                        <td>
+                          <span className="mu-badge mu-ca-role-badge">{s.role}</span>
+                        </td>
+                        <td>
+                          <span className="mu-ca-dept-cell">{s.departmentCode || 'ALL'}</span>
+                        </td>
                         <td>
                           <span
                             className={`mu-badge ${
@@ -899,7 +931,7 @@ export default function ChiefAdminDashboard() {
                         </td>
                         <td>
                           {s.role !== 'chief_admin' ? (
-                            <div style={{ display: 'flex', gap: '0.4rem' }}>
+                            <div className="mu-ca-table-actions">
                               <button
                                 type="button"
                                 className="mu-btn mu-btn-secondary mu-btn-sm"
@@ -913,29 +945,26 @@ export default function ChiefAdminDashboard() {
                                 type="button"
                                 className="mu-btn mu-btn-secondary mu-btn-sm"
                                 title="Reset Password"
+                                aria-label={`Reset password for ${s.displayName}`}
                                 onClick={() => {
                                   setResetTarget(s);
                                   setNewPassword('');
                                 }}
                               >
-                                <KeyRound size={13} />
+                                <KeyRound size={14} />
                               </button>
                               <button
                                 type="button"
                                 className="mu-btn mu-btn-danger mu-btn-sm"
                                 title="Delete Staff Account"
+                                aria-label={`Delete ${s.displayName}`}
                                 onClick={() => handleDeleteStaff(s)}
                               >
-                                <Trash2 size={13} />
+                                <Trash2 size={14} />
                               </button>
                             </div>
                           ) : (
-                            <span
-                              style={{
-                                fontSize: '0.78rem',
-                                color: 'var(--text-light)',
-                              }}
-                            >
+                            <span className="mu-ca-protected-label">
                               Protected
                             </span>
                           )}
@@ -944,6 +973,76 @@ export default function ChiefAdminDashboard() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Mobile Stacked Staff Cards */}
+              <div className="mu-ca-staff-cards">
+                {(overview?.staff || []).map((s) => (
+                  <article key={s.id} className="mu-ca-staff-card">
+                    <div className="mu-ca-staff-card-top">
+                      <div className="mu-ca-staff-identity">
+                        <span className="mu-ca-staff-name">{s.displayName}</span>
+                        <span className="mu-ca-mono-id">{s.loginId}</span>
+                      </div>
+                      <span
+                        className={`mu-badge ${
+                          s.status === 'active'
+                            ? 'mu-badge-active'
+                            : 'mu-badge-inactive'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
+                    </div>
+
+                    <div className="mu-ca-staff-card-meta">
+                      <span className="mu-badge mu-ca-role-badge">{s.role}</span>
+                      <span className="mu-ca-dept-tag">
+                        Dept: {s.departmentCode || 'ALL'}
+                      </span>
+                    </div>
+
+                    <div className="mu-ca-staff-card-actions">
+                      {s.role !== 'chief_admin' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-secondary mu-btn-sm mu-ca-mobile-status-btn"
+                            onClick={() => handleToggleStatus(s)}
+                          >
+                            {s.status === 'active' ? 'Deactivate' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-secondary mu-btn-sm"
+                            title="Reset Password"
+                            aria-label={`Reset password for ${s.displayName}`}
+                            onClick={() => {
+                              setResetTarget(s);
+                              setNewPassword('');
+                            }}
+                          >
+                            <KeyRound size={15} />
+                            <span>Reset</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-danger mu-btn-sm"
+                            title="Delete Staff Account"
+                            aria-label={`Delete ${s.displayName}`}
+                            onClick={() => handleDeleteStaff(s)}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </>
+                      ) : (
+                        <span className="mu-ca-protected-label">
+                          Protected System Account
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                ))}
               </div>
             </section>
           </div>
@@ -1038,8 +1137,7 @@ export default function ChiefAdminDashboard() {
                 />
 
                 <select
-                  className="mu-select"
-                  style={{ width: 210 }}
+                  className="mu-select mu-ca-excel-dept-select"
                   value={excelTargetDept}
                   onChange={(e) => setExcelTargetDept(e.target.value)}
                 >
@@ -1088,19 +1186,17 @@ export default function ChiefAdminDashboard() {
 
                 <form
                   onSubmit={handleSearchStudents}
-                  style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}
+                  className="mu-ca-student-search-form"
                 >
                   <input
                     type="search"
-                    className="mu-input"
-                    style={{ width: 230 }}
+                    className="mu-input mu-ca-student-search-input"
                     placeholder="MUR ID, Name, Roll No..."
                     value={studentQuery}
                     onChange={(e) => setStudentQuery(e.target.value)}
                   />
                   <select
-                    className="mu-select"
-                    style={{ width: 190 }}
+                    className="mu-select mu-ca-student-dept-select"
                     value={studentDept}
                     onChange={(e) => setStudentDept(e.target.value)}
                   >
@@ -1201,53 +1297,16 @@ export default function ChiefAdminDashboard() {
             const programmes = formatProgrammesList(dept.description);
 
             return (
-              <div
-                key={dept.code}
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-sm)',
-                  background: '#ffffff',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  overflow: 'hidden',
-                }}
-              >
+              <div key={dept.code} className="mu-ca-dept-box">
                 <div>
-                  <div
-                    style={{
-                      padding: '0.65rem 0.85rem',
-                      background: 'var(--surface-soft)',
-                      borderBottom: '1px solid var(--border)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.5rem',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontWeight: 700,
-                        fontSize: '0.92rem',
-                        color: 'var(--magenta-800)',
-                      }}
-                    >
-                      {dept.name}
-                    </span>
+                  <div className="mu-ca-dept-box-head">
+                    <span className="mu-ca-dept-box-name">{dept.name}</span>
                     <span className="mu-badge" style={{ fontSize: '0.72rem' }}>
                       {dept.code}
                     </span>
                   </div>
 
-                  <div
-                    style={{
-                      padding: '0.75rem 0.85rem',
-                      fontSize: '0.82rem',
-                      color: 'var(--text-main)',
-                      lineHeight: 1.55,
-                    }}
-                  >
+                  <div className="mu-ca-dept-box-body">
                     {programmes.length > 0 ? (
                       <ul
                         style={{
@@ -1270,16 +1329,7 @@ export default function ChiefAdminDashboard() {
                   </div>
                 </div>
 
-                <div
-                  style={{
-                    padding: '0.65rem 0.85rem',
-                    borderTop: '1px solid var(--surface-soft)',
-                    background: '#fcf9fb',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.45rem',
-                  }}
-                >
+                <div className="mu-ca-dept-box-foot">
                   <div
                     style={{
                       display: 'flex',
@@ -1300,7 +1350,7 @@ export default function ChiefAdminDashboard() {
                       Department HOD
                     </span>
                     {currentHod ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span className="mu-badge mu-badge-active" style={{ fontSize: '0.72rem' }}>
                           {currentHod.displayName}
                         </span>
@@ -1322,8 +1372,7 @@ export default function ChiefAdminDashboard() {
                   </div>
 
                   <select
-                    className="mu-select"
-                    style={{ width: '100%', padding: '0.38rem 0.55rem', fontSize: '0.8rem' }}
+                    className="mu-select mu-ca-hod-assign-select"
                     value={currentHod?.id || ''}
                     onChange={(e) => handleAssignHod(dept.code, e.target.value)}
                     aria-label={`Assign HOD for ${dept.name}`}
@@ -1341,21 +1390,21 @@ export default function ChiefAdminDashboard() {
           };
 
           return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-              <section className="mu-card">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+              <section className="mu-card mu-ca-depts-card">
                 <div className="mu-card-header" style={{ marginBottom: '0.5rem' }}>
                   <div>
-                    <h3 className="mu-card-title font-serif" style={{ fontSize: '1.35rem' }}>
+                    <h3 className="mu-card-title font-serif mu-ca-depts-title">
                       <Building2 size={20} />
-                      Faculty, Departments and Programmes ({allDepts.length})
+                      <span>Faculty, Departments and Programmes ({allDepts.length})</span>
                     </h3>
-                    <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                    <p style={{ margin: '0.25rem 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                       Official Mewar University structure grouped by Faculty, Department, Programmes &amp; Assigned HODs.
                     </p>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem', marginTop: '1rem' }}>
+                <div className="mu-ca-faculty-stack">
                   {UNIVERSITY_FACULTIES.map((group) => {
                     const groupDepts = group.codes
                       .map((code) => deptByCode.get(code))
@@ -1363,53 +1412,16 @@ export default function ChiefAdminDashboard() {
                     if (groupDepts.length === 0) return null;
 
                     return (
-                      <div
-                        key={group.faculty}
-                        style={{
-                          border: '1.5px solid var(--border-strong)',
-                          borderRadius: 'var(--radius-md)',
-                          overflow: 'hidden',
-                          background: 'var(--surface)',
-                          boxShadow: 'var(--shadow-sm)',
-                        }}
-                      >
-                        <div
-                          style={{
-                            padding: '0.75rem 1.05rem',
-                            background: 'linear-gradient(90deg, var(--magenta-800), var(--magenta-600))',
-                            color: '#ffffff',
-                            fontWeight: 700,
-                            fontSize: '0.98rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '0.5rem',
-                            flexWrap: 'wrap',
-                          }}
-                        >
+                      <div key={group.faculty} className="mu-ca-faculty-group">
+                        <div className="mu-ca-faculty-head">
                           <span>{group.faculty}</span>
-                          <span
-                            style={{
-                              fontSize: '0.74rem',
-                              fontWeight: 600,
-                              background: 'rgba(255,255,255,0.18)',
-                              padding: '0.18rem 0.55rem',
-                              borderRadius: '999px',
-                            }}
-                          >
+                          <span className="mu-ca-faculty-count">
                             {groupDepts.length}{' '}
                             {groupDepts.length === 1 ? 'Department' : 'Departments'}
                           </span>
                         </div>
 
-                        <div
-                          style={{
-                            padding: '0.9rem',
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
-                            gap: '0.85rem',
-                          }}
-                        >
+                        <div className="mu-ca-faculty-grid">
                           {groupDepts.map(renderDeptBox)}
                         </div>
                       </div>
@@ -1417,34 +1429,11 @@ export default function ChiefAdminDashboard() {
                   })}
 
                   {extraDepts.length > 0 && (
-                    <div
-                      style={{
-                        border: '1.5px solid var(--border)',
-                        borderRadius: 'var(--radius-md)',
-                        overflow: 'hidden',
-                        background: 'var(--surface)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          padding: '0.75rem 1.05rem',
-                          background: 'var(--surface-tint)',
-                          color: 'var(--magenta-800)',
-                          fontWeight: 700,
-                          fontSize: '0.95rem',
-                          borderBottom: '1px solid var(--border)',
-                        }}
-                      >
+                    <div className="mu-ca-faculty-group is-extra">
+                      <div className="mu-ca-faculty-head is-extra">
                         University-Wide &amp; Custom Departments
                       </div>
-                      <div
-                        style={{
-                          padding: '0.9rem',
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
-                          gap: '0.85rem',
-                        }}
-                      >
+                      <div className="mu-ca-faculty-grid">
                         {extraDepts.map(renderDeptBox)}
                       </div>
                     </div>
@@ -1462,12 +1451,7 @@ export default function ChiefAdminDashboard() {
 
                 <form
                   onSubmit={handleCreateDepartment}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-                    gap: '0.85rem',
-                    alignItems: 'end',
-                  }}
+                  className="mu-ca-create-dept-form"
                 >
                   <div className="mu-field" style={{ marginBottom: 0 }}>
                     <label className="mu-label" htmlFor="dept-code">
@@ -1540,7 +1524,8 @@ export default function ChiefAdminDashboard() {
               Update any department&apos;s display name or description, or delete unused departments.
             </p>
 
-            <div className="mu-table-wrap">
+            {/* Tablet & Desktop Table */}
+            <div className="mu-table-wrap mu-ca-manage-table-wrap">
               <table className="mu-table">
                 <thead>
                   <tr>
@@ -1596,6 +1581,53 @@ export default function ChiefAdminDashboard() {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile Stacked Department Cards */}
+            <div className="mu-ca-manage-cards">
+              {(overview?.departments || []).map((dept) => (
+                <article key={dept.code} className="mu-ca-manage-card">
+                  <div className="mu-ca-manage-card-top">
+                    <span className="mu-badge mu-ca-manage-code">{dept.code}</span>
+                    <h4 className="mu-ca-manage-name">{dept.name}</h4>
+                  </div>
+
+                  <p className="mu-ca-manage-desc">
+                    {dept.description || 'No courses or programmes description listed.'}
+                  </p>
+
+                  <div className="mu-ca-manage-actions">
+                    <button
+                      type="button"
+                      className="mu-btn mu-btn-secondary mu-btn-sm mu-ca-manage-edit-btn"
+                      onClick={() =>
+                        setEditingDept({
+                          code: dept.code,
+                          name: dept.name || '',
+                          description: dept.description || '',
+                        })
+                      }
+                    >
+                      <Edit3 size={14} />
+                      Edit Name
+                    </button>
+                    <button
+                      type="button"
+                      className="mu-btn mu-btn-danger mu-btn-sm"
+                      disabled={deletingDeptCode === dept.code}
+                      onClick={() => handleDeleteDepartment(dept)}
+                    >
+                      <Trash2 size={14} />
+                      {deletingDeptCode === dept.code ? 'Deleting...' : 'Delete'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+              {(!overview?.departments || overview.departments.length === 0) && (
+                <div className="mu-alert mu-alert-info" style={{ marginBottom: 0 }}>
+                  <span>No departments found.</span>
+                </div>
+              )}
             </div>
           </section>
         )}
