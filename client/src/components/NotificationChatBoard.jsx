@@ -631,16 +631,24 @@ function NotificationChatBoardInner({
     actor?.role === 'hod' ||
     actor?.role === 'chief_admin';
 
-  const channelTitle = departmentName
-    ? `${departmentName} (${activeDeptCode})`
+  const compactDeptName = departmentName
+    ? departmentName.replace(/^Department\s+of\s+/i, 'Dept. of ')
+    : '';
+
+  const channelTitle = compactDeptName
+    ? activeDeptCode && !compactDeptName.includes(`(${activeDeptCode})`)
+      ? `${compactDeptName} (${activeDeptCode})`
+      : compactDeptName
     : activeDeptCode
       ? `${activeDeptCode} Department`
       : 'Mewar University Official';
 
   const channelSubtitle = isStudentFeedMode
-    ? 'only teachers & admins can send messages'
+    ? 'Official faculty & HOD announcements'
     : isStaffChatMode
-      ? 'official faculty, HOD & admin chat'
+      ? actor?.role === 'chief_admin'
+        ? 'Campus, HOD & faculty official chat'
+        : 'Official faculty, HOD & admin chat'
       : 'Official notices & department board';
 
   const hasEmergencyNotice = filteredNotices.some((n) => n.is_emergency);
@@ -1372,7 +1380,7 @@ function NotificationChatBoardInner({
         isStaffChatMode ? 'is-staff-chat' : ''
       }`}
     >
-      {/* Top Pink/Purple Channel Header Card */}
+      {/* Single Slim Rounded Department Header Banner */}
       <header className="mu-feed-banner" aria-label="Official Channel Header">
         <div className="mu-feed-banner-left">
           {onBack && (
@@ -1380,14 +1388,14 @@ function NotificationChatBoardInner({
               type="button"
               className="mu-page-back-pill"
               onClick={onBack}
-              aria-label="Back to notes"
+              aria-label="Back"
               title="Back"
             >
               <ArrowLeft size={16} strokeWidth={2.3} />
             </button>
           )}
           <div className="mu-feed-emblem mu-feed-emblem-logo" aria-hidden="true">
-            <UniversityCrest size={30} />
+            <UniversityCrest size={28} />
           </div>
           <div className="mu-feed-banner-meta">
             <h2 className="mu-feed-banner-title">{channelTitle}</h2>
@@ -1411,7 +1419,7 @@ function NotificationChatBoardInner({
                 });
               }}
             >
-              <Search size={17} />
+              <Search size={16} />
             </button>
 
             <button
@@ -1421,20 +1429,22 @@ function NotificationChatBoardInner({
               aria-label="Refresh chat"
               title="Refresh messages"
             >
-              <RefreshCw size={16} />
+              <RefreshCw size={15} />
             </button>
 
             {isStaffChatMode && canManageNotice && (
               <button
                 type="button"
                 className="mu-feed-notice-cta"
+                aria-label="Publish Timed Notice"
+                title="Publish Timed Notice"
                 onClick={() => {
                   setNoticeError('');
                   setNoticeModalOpen(true);
                 }}
               >
                 <Megaphone size={15} />
-                <span>Notice</span>
+                <span className="mu-desktop-only">Notice</span>
               </button>
             )}
           </div>

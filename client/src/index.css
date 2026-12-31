@@ -1743,6 +1743,41 @@ a:hover {
   z-index: 20;
 }
 
+@media (min-width: 769px) {
+  .mu-student-shell:not(.is-wa-fullscreen) {
+    padding-left: 256px;
+  }
+
+  .mu-student-shell:not(.is-wa-fullscreen) > .mu-navbar {
+    width: calc(100% - 2rem);
+    max-width: 1180px;
+  }
+
+  .mu-student-desktop-grid {
+    display: block;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .mu-student-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 256px;
+    height: 100vh;
+    margin-top: 0;
+    border-top: none;
+    border-radius: 0 24px 24px 0;
+    z-index: 45;
+  }
+
+  .mu-dash-shell.has-staff-dock:not(.is-wa-fullscreen) > .mu-navbar {
+    width: calc(100% - 2rem);
+    max-width: 1220px;
+  }
+}
+
 .mu-sidebar-card {
   background: transparent;
   border: none;
@@ -5264,29 +5299,25 @@ a:hover {
 
 .mu-feed-banner-title {
   margin: 0;
-  font-size: 1.12rem;
+  font-size: 1.06rem;
   font-weight: 800;
   letter-spacing: -0.015em;
   color: #ffffff;
-  line-height: 1.25;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  line-height: 1.22;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mu-feed-banner-sub {
-  margin: 0.16rem 0 0;
-  font-size: 0.8rem;
+  margin: 0.12rem 0 0;
+  font-size: 0.78rem;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.92);
-  line-height: 1.32;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  line-height: 1.26;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mu-feed-banner-actions {
@@ -6947,7 +6978,7 @@ a:hover {
   background: #f4eaf9 !important;
 }
 
-.mu-dash-shell.is-wa-fullscreen .mu-navbar {
+.mu-dash-shell.is-wa-fullscreen > .mu-navbar {
   transform: translateY(-100%) !important;
   opacity: 0 !important;
   max-height: 0 !important;
@@ -7003,10 +7034,26 @@ a:hover {
 
 .mu-dash-shell.is-wa-fullscreen .mu-feed-banner {
   width: calc(100% - 1.2rem);
-  margin: max(0.55rem, env(safe-area-inset-top)) auto 0.42rem;
+  margin: max(0.5rem, env(safe-area-inset-top)) auto 0.4rem;
   border-radius: 20px !important;
-  padding: 0.72rem 1rem;
-  box-shadow: 0 8px 22px rgba(109, 27, 123, 0.22);
+  padding: 0.62rem 0.95rem;
+  box-shadow: 0 8px 22px rgba(109, 27, 123, 0.2);
+}
+
+.mu-dash-shell.is-wa-fullscreen .mu-feed-banner-title {
+  font-size: 1.02rem;
+  line-height: 1.22;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mu-dash-shell.is-wa-fullscreen .mu-feed-banner-sub {
+  font-size: 0.76rem;
+  line-height: 1.24;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mu-dash-shell.is-wa-fullscreen .mu-feed-search-strip {
@@ -7945,23 +7992,19 @@ a:hover {
   }
 
   .mu-feed-banner-title {
-    font-size: 0.94rem;
-    line-height: 1.24;
-    white-space: normal;
-    overflow: visible;
-    text-overflow: clip;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    font-size: 0.92rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .mu-feed-banner-sub {
-    font-size: 0.72rem;
-    line-height: 1.26;
-    white-space: normal;
-    overflow: visible;
-    text-overflow: clip;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    font-size: 0.7rem;
+    line-height: 1.22;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .mu-feed-banner-btn {
@@ -7971,8 +8014,10 @@ a:hover {
   }
 
   .mu-feed-notice-cta {
+    width: 34px;
     height: 34px;
-    padding: 0 0.68rem;
+    padding: 0;
+    justify-content: center;
     border-radius: 10px;
     font-size: 0.74rem;
   }
@@ -8096,14 +8141,30 @@ a:hover {
   /* Compact Mobile Full-Screen WhatsApp Spacing */
   .mu-dash-shell.is-wa-fullscreen .mu-feed-banner {
     width: calc(100% - 0.9rem);
-    margin: max(0.45rem, env(safe-area-inset-top)) auto 0.36rem;
-    padding: 0.62rem 0.76rem;
+    margin: max(0.42rem, env(safe-area-inset-top)) auto 0.34rem;
+    padding: 0.52rem 0.72rem;
     border-radius: 18px !important;
+  }
+
+  .mu-dash-shell.is-wa-fullscreen .mu-feed-banner-title {
+    font-size: 0.9rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mu-dash-shell.is-wa-fullscreen .mu-feed-banner-sub {
+    font-size: 0.68rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .mu-dash-shell.is-wa-fullscreen .mu-feed-search-strip {
     width: calc(100% - 0.9rem);
-    margin: 0 auto 0.36rem;
+    margin: 0 auto 0.32rem;
     padding: 0.42rem 0.68rem;
     border-radius: 14px !important;
   }
