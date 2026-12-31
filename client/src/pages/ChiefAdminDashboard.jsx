@@ -688,6 +688,7 @@ export default function ChiefAdminDashboard() {
             departments={overview?.departments || []}
             canDraftDepartmentNotice
             fullScreen
+            hideBanner
             mode="home"
             realtimeState={realtime}
             onOpenChatTab={() => {

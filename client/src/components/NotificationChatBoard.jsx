@@ -16,6 +16,7 @@ import {
   Link2,
   Maximize2,
   Megaphone,
+  MoreVertical,
   Paperclip,
   RefreshCw,
   Search,
@@ -347,6 +348,7 @@ function NotificationChatBoardInner({
   departments = [],
   onNoticesChanged,
   fullScreen = false,
+  hideBanner = false,
   onBack,
   mode,
   onOpenChatTab,
@@ -390,6 +392,7 @@ function NotificationChatBoardInner({
   const [chatSearch, setChatSearch] = useState('');
   const [searchingSkeleton, setSearchingSkeleton] = useState(false);
   const [noticesExpanded, setNoticesExpanded] = useState(false);
+  const [bannerMenuOpen, setBannerMenuOpen] = useState(false);
 
   // HOD / Chief Admin Notice Modal state
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
@@ -407,6 +410,29 @@ function NotificationChatBoardInner({
   const fileInputRef = useRef(null);
   const searchInputRef = useRef(null);
   const streamRef = useRef(null);
+  const bannerMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!bannerMenuOpen) return undefined;
+    const handleOutside = (e) => {
+      if (bannerMenuRef.current && !bannerMenuRef.current.contains(e.target)) {
+        setBannerMenuOpen(false);
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') {
+        setBannerMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [bannerMenuOpen]);
 
   useEffect(() => {
     if (!chatSearch.trim()) {
@@ -631,14 +657,12 @@ function NotificationChatBoardInner({
     actor?.role === 'hod' ||
     actor?.role === 'chief_admin';
 
-  const compactDeptName = departmentName
-    ? departmentName.replace(/^Department\s+of\s+/i, 'Dept. of ')
-    : '';
+  const fullDeptName = departmentName ? departmentName.trim() : '';
 
-  const channelTitle = compactDeptName
-    ? activeDeptCode && !compactDeptName.includes(`(${activeDeptCode})`)
-      ? `${compactDeptName} (${activeDeptCode})`
-      : compactDeptName
+  const channelTitle = fullDeptName
+    ? activeDeptCode && !fullDeptName.includes(`(${activeDeptCode})`)
+      ? `${fullDeptName} (${activeDeptCode})`
+      : fullDeptName
     : activeDeptCode
       ? `${activeDeptCode} Department`
       : 'Mewar University Official';
@@ -1380,76 +1404,100 @@ function NotificationChatBoardInner({
         isStaffChatMode ? 'is-staff-chat' : ''
       }`}
     >
-      {/* Single Slim Rounded Department Header Banner */}
-      <header className="mu-feed-banner" aria-label="Official Channel Header">
-        <div className="mu-feed-banner-left">
-          {onBack && (
-            <button
-              type="button"
-              className="mu-page-back-pill"
-              onClick={onBack}
-              aria-label="Back"
-              title="Back"
-            >
-              <ArrowLeft size={16} strokeWidth={2.3} />
-            </button>
-          )}
-          <div className="mu-feed-emblem mu-feed-emblem-logo" aria-hidden="true">
-            <UniversityCrest size={28} />
-          </div>
-          <div className="mu-feed-banner-meta">
-            <h2 className="mu-feed-banner-title">{channelTitle}</h2>
-            <p className="mu-feed-banner-sub">{channelSubtitle}</p>
-          </div>
-        </div>
-
-        {(isStaffChatMode || isStudentFeedMode) && (
-          <div className="mu-feed-banner-actions">
-            <button
-              type="button"
-              className={`mu-feed-banner-btn ${searchOpen ? 'is-active' : ''}`}
-              aria-label="Search channel messages"
-              title="Search messages & links"
-              onClick={() => {
-                setSearchOpen((prev) => {
-                  const next = !prev;
-                  if (!next) setChatSearch('');
-                  if (next) setTimeout(() => searchInputRef.current?.focus(), 40);
-                  return next;
-                });
-              }}
-            >
-              <Search size={16} />
-            </button>
-
-            <button
-              type="button"
-              className="mu-feed-banner-btn"
-              onClick={() => refresh({ silent: false })}
-              aria-label="Refresh chat"
-              title="Refresh messages"
-            >
-              <RefreshCw size={15} />
-            </button>
-
-            {isStaffChatMode && canManageNotice && (
+      {/* Single Slim Rounded Department Header Banner (Hidden on Staff Home Views) */}
+      {!(isStaffHomeMode || hideBanner) && (
+        <header className="mu-feed-banner" aria-label="Official Channel Header">
+          <div className="mu-feed-banner-left">
+            {onBack && (
               <button
                 type="button"
-                className="mu-feed-notice-cta"
-                aria-label="Publish Timed Notice"
-                title="Publish Timed Notice"
-                onClick={() => {
-                  setNoticeError('');
-                  setNoticeModalOpen(true);
-                }}
+                className="mu-page-back-pill"
+                onClick={onBack}
+                aria-label="Back"
+                title="Back"
               >
-                <Megaphone size={15} />
-                <span className="mu-desktop-only">Notice</span>
+                <ArrowLeft size={16} strokeWidth={2.3} />
               </button>
             )}
+            <div className="mu-feed-emblem mu-feed-emblem-logo" aria-hidden="true">
+              <UniversityCrest size={28} />
+            </div>
+            <div className="mu-feed-banner-meta">
+              <h2 className="mu-feed-banner-title">{channelTitle}</h2>
+              <p className="mu-feed-banner-sub">{channelSubtitle}</p>
+            </div>
           </div>
-        )}
-      </header>
+
+          {(isStaffChatMode || isStudentFeedMode) && (
+            <div className="mu-feed-banner-actions">
+              <div className="mu-feed-banner-menu-wrap" ref={bannerMenuRef}>
+                <button
+                  type="button"
+                  className={`mu-feed-banner-btn ${bannerMenuOpen ? 'is-active' : ''}`}
+                  aria-label="Channel options"
+                  aria-haspopup="menu"
+                  aria-expanded={bannerMenuOpen}
+                  title="Options"
+                  onClick={() => setBannerMenuOpen((prev) => !prev)}
+                >
+                  <MoreVertical size={18} />
+                </button>
+
+                {bannerMenuOpen && (
+                  <div className="mu-feed-banner-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`mu-feed-banner-menu-item ${searchOpen ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setBannerMenuOpen(false);
+                        setSearchOpen((prev) => {
+                          const next = !prev;
+                          if (!next) setChatSearch('');
+                          if (next) setTimeout(() => searchInputRef.current?.focus(), 40);
+                          return next;
+                        });
+                      }}
+                    >
+                      <Search size={15} />
+                      <span>{searchOpen ? 'Close Search' : 'Search Messages'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mu-feed-banner-menu-item"
+                      onClick={() => {
+                        setBannerMenuOpen(false);
+                        refresh({ silent: false });
+                      }}
+                    >
+                      <RefreshCw size={15} />
+                      <span>Reload Chat</span>
+                    </button>
+
+                    {isStaffChatMode && canManageNotice && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mu-feed-banner-menu-item is-notice"
+                        onClick={() => {
+                          setBannerMenuOpen(false);
+                          setNoticeError('');
+                          setNoticeModalOpen(true);
+                        }}
+                      >
+                        <Megaphone size={15} />
+                        <span>Publish Announcement</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </header>
+      )}
 
       {/* Expandable Search Strip (Student Feed & Staff Chat View) */}
       {(isStaffChatMode || isStudentFeedMode) && searchOpen && (

@@ -12,6 +12,7 @@ import {
   getStoredSessionToken,
   setStoredSessionToken,
 } from '../services/api.js';
+import MewarLoaderScreen from '../components/MewarLoaderScreen.jsx';
 
 const AuthContext = createContext(null);
 const AUTH_CACHE_KEY = 'mu_auth_snapshot_v1';
@@ -257,7 +258,10 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
+  const [loggingOut, setLoggingOut] = useState(false);
+
   const logout = useCallback(async () => {
+    setLoggingOut(true);
     authEpochRef.current += 1;
     inFlightRefreshRef.current = null;
     try {
@@ -275,6 +279,7 @@ export function AuthProvider({ children }) {
         user: null,
         redirectTo: null,
       });
+      setLoggingOut(false);
     }
   }, []);
 
@@ -282,6 +287,7 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider
       value={{
         ...authState,
+        loggingOut,
         refreshSession,
         loginStudent,
         loginStaff,
@@ -289,6 +295,13 @@ export function AuthProvider({ children }) {
       }}
     >
       {children}
+      {loggingOut && (
+        <MewarLoaderScreen
+          overlay
+          title="Aapka logout ho raha hai..."
+          subtitle="Kripya pratiksha karein, aapka session band kiya ja raha hai"
+        />
+      )}
     </AuthContext.Provider>
   );
 }

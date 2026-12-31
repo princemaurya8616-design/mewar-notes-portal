@@ -478,6 +478,7 @@ export default function TeacherDashboard() {
             departmentCode={overview?.department?.code}
             departmentName={overview?.department?.name}
             fullScreen
+            hideBanner
             mode="home"
             realtimeState={realtime}
             onOpenChatTab={() => {

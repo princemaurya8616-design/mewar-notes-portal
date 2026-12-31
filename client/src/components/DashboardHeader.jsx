@@ -29,7 +29,7 @@ export default function DashboardHeader({
   onOpenProfile,
   isProfileActive = false,
 }) {
-  const { userType, user, logout } = useAuth();
+  const { userType, user, logout, loggingOut } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
@@ -48,6 +48,7 @@ export default function DashboardHeader({
   }, [menuOpen]);
 
   const handleLogout = async () => {
+    if (loggingOut) return;
     setMenuOpen(false);
     const wasStaff = userType === 'staff';
     await logout();
@@ -211,9 +212,10 @@ export default function DashboardHeader({
                     role="menuitem"
                     className="mu-floating-menu-item danger"
                     onClick={handleLogout}
+                    disabled={loggingOut}
                   >
                     <LogOut size={15} />
-                    Logout
+                    {loggingOut ? 'Logging out...' : 'Logout'}
                   </button>
                 </div>
               )}
@@ -355,9 +357,10 @@ export default function DashboardHeader({
                       role="menuitem"
                       className="mu-floating-menu-item danger"
                       onClick={handleLogout}
+                      disabled={loggingOut}
                     >
                       <LogOut size={15} />
-                      Logout
+                      {loggingOut ? 'Logging out...' : 'Logout'}
                     </button>
                   </div>
                 )}

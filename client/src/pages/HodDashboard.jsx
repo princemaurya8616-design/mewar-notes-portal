@@ -609,6 +609,7 @@ export default function HodDashboard() {
             departmentName={dept?.name}
             canDraftDepartmentNotice
             fullScreen
+            hideBanner
             mode="home"
             realtimeState={realtime}
             onOpenChatTab={() => {
