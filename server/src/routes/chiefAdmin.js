@@ -1,7 +1,10 @@
 import express from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
-import { supabaseAdmin } from '../config/supabase.js';
+import {
+  getMockStorageFile,
+} from '../config/mockSupabase.js';
+import { isUsingMockDatabase, supabaseAdmin } from '../config/supabase.js';
 import { requireStaffAuth, sanitizeStaffProfile } from '../middleware/auth.js';
 import {
   broadcastNoticeCreated,
@@ -16,13 +19,33 @@ import {
   insertNoticeWithCompat,
 } from '../utils/schemaCompat.js';
 import { provisionStaffAccount } from '../utils/staffProvisioning.js';
+import { BUCKET_NAME, createSignedUploadTarget } from '../utils/storageUpload.js';
 
 const router = express.Router();
 
 const uploadExcel = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+  limits: { fileSize: 25 * 1024 * 1024 },
 });
+
+function optionalExcelUpload(req, res, next) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.includes('multipart/form-data')) {
+    return next();
+  }
+  return uploadExcel.single('file')(req, res, (err) => {
+    if (err) {
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      return res.status(status).json({
+        error:
+          err.code === 'LIMIT_FILE_SIZE'
+            ? 'Excel file exceeds upload limit.'
+            : err.message || 'Invalid spreadsheet upload.',
+      });
+    }
+    return next();
+  });
+}
 
 // Every route here strictly requires verified Chief Admin role
 router.use(requireStaffAuth(['chief_admin']));
@@ -465,23 +488,82 @@ router.put('/students/:id', async (req, res) => {
 });
 
 /**
+ * POST /api/chief-admin/students/import-url
+ * Generates a direct signed upload URL for large Excel/CSV student rosters.
+ */
+router.post('/students/import-url', async (req, res) => {
+  try {
+    const rawFileName = String(req.body?.fileName || '').trim();
+    if (!rawFileName) {
+      return res.status(400).json({ error: 'Spreadsheet file name is required.' });
+    }
+    const target = await createSignedUploadTarget({
+      folder: 'imports',
+      ownerId: req.staff.id,
+      originalName: rawFileName,
+      contentType: req.body?.contentType,
+      fileSize: req.body?.fileSize,
+    });
+    return res.json(target);
+  } catch (err) {
+    console.error('Student import URL error:', err?.message || err);
+    return res
+      .status(err.statusCode || 500)
+      .json({ error: err.message || 'Failed to prepare Excel upload.' });
+  }
+});
+
+/**
  * POST /api/chief-admin/students/import
  * Direct Excel (.xlsx, .xls, .csv) import from Chief Admin Dashboard.
- * Deduplicates by MUR ID and updates existing records (e.g. Semester 1 -> Semester 2)
- * without creating duplicates.
+ * Supports either direct multipart upload or a signed-storage storagePath.
  */
 router.post(
   '/students/import',
-  uploadExcel.single('file'),
+  optionalExcelUpload,
   async (req, res) => {
     try {
-      if (!req.file?.buffer) {
+      let fileBuffer = req.file?.buffer || null;
+      let importFileName = req.file?.originalname || String(req.body?.fileName || 'students.xlsx').trim();
+      const storagePath = String(req.body?.storagePath || '').trim();
+
+      if (!fileBuffer && storagePath) {
+        const safeOwner = String(req.staff.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (
+          storagePath.includes('..') ||
+          !storagePath.startsWith(`imports/${safeOwner}/`)
+        ) {
+          return res.status(400).json({ error: 'Invalid import file reference.' });
+        }
+
+        if (isUsingMockDatabase()) {
+          const stored = getMockStorageFile(storagePath);
+          if (!stored?.buffer) {
+            return res.status(404).json({ error: 'Uploaded spreadsheet not found.' });
+          }
+          fileBuffer = stored.buffer;
+        } else {
+          const { data: blobData, error: dlErr } = await supabaseAdmin.storage
+            .from(BUCKET_NAME)
+            .download(storagePath);
+          if (dlErr || !blobData) {
+            return res.status(404).json({
+              error: dlErr?.message || 'Could not download uploaded spreadsheet.',
+            });
+          }
+          fileBuffer = Buffer.from(await blobData.arrayBuffer());
+          // Clean up temporary spreadsheet after reading
+          supabaseAdmin.storage.from(BUCKET_NAME).remove([storagePath]).catch(() => {});
+        }
+      }
+
+      if (!fileBuffer || fileBuffer.length === 0) {
         return res
           .status(400)
           .json({ error: 'Please select an Excel (.xlsx/.xls) or CSV file.' });
       }
 
-      const workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
+      const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
         return res
@@ -605,7 +687,7 @@ router.post(
         actorRole: req.staff.role,
         action: 'IMPORT_STUDENTS_EXCEL',
         targetType: 'students',
-        targetId: req.file.originalname,
+        targetId: importFileName,
         metadata: {
           totalRows: rows.length,
           uniqueValid: studentsToUpsert.length,
@@ -618,7 +700,7 @@ router.post(
 
       return res.json({
         summary: {
-          fileName: req.file.originalname,
+          fileName: importFileName,
           totalRows: rows.length,
           processed: studentsToUpsert.length,
           insertedCount,

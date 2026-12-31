@@ -98,7 +98,14 @@ app.use('/api', (req, res, next) => {
         req.cookies?.mu_staff_refresh ||
         req.cookies?.mu_student_session
     );
-    if (!origin && !referer && hasSessionCookie && secFetchSite !== 'same-origin') {
+    if (
+      !origin &&
+      !referer &&
+      hasSessionCookie &&
+      secFetchSite &&
+      secFetchSite !== 'same-origin' &&
+      secFetchSite !== 'same-site'
+    ) {
       return res
         .status(403)
         .json({ error: 'Missing request origin verification.' });
@@ -157,6 +164,7 @@ app.get('/api/health', async (_req, res) => {
       service: 'mewar-university-notes-portal',
       supabaseConnected: !mockMode,
       mode: mockMode ? 'in-memory' : 'supabase',
+      supportsWebSocket: !process.env.VERCEL,
       schemaReady,
       messagesPersistence: mockMode
         ? 'in-memory'
@@ -233,6 +241,11 @@ app.use('/api', (_req, res) => {
 app.use((err, _req, res, _next) => {
   console.error('Unhandled Express error:', err?.message || err);
   if (res.headersSent) return;
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({
+      error: 'Request payload is too large. Please upload the file directly.',
+    });
+  }
   const status = Number(err?.status || err?.statusCode) || 500;
   res.status(status).json({
     error:

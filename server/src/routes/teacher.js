@@ -6,7 +6,10 @@ import { requireStaffAuth, sanitizeStaffProfile } from '../middleware/auth.js';
 import { broadcastDepartmentEvent } from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
 import { fetchNoticesWithCompat } from '../utils/schemaCompat.js';
-import { uploadBufferToStorage } from '../utils/storageUpload.js';
+import {
+  createSignedUploadTarget,
+  uploadBufferToStorage,
+} from '../utils/storageUpload.js';
 
 const router = express.Router();
 
@@ -284,41 +287,27 @@ router.post('/notes/upload-url', async (req, res) => {
       return res.status(400).json({ error: 'File name is required.' });
     }
 
-    const ext = path.extname(rawFileName).toLowerCase() || '.bin';
-    const baseName =
-      path
-        .basename(rawFileName, path.extname(rawFileName))
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 60) || 'file';
     const deptFolder = String(
       req.body?.departmentCode || req.staff.department_code || 'GEN'
     )
       .trim()
       .toUpperCase();
-    const storagePath = `${deptFolder}/${req.staff.id}/${Date.now()}-${baseName}${ext}`;
+    const scope = String(req.body?.scope || '').trim().toLowerCase();
+    const folder = scope === 'syllabus' ? `syllabus/${deptFolder}` : deptFolder;
 
-    const { data, error } = await supabaseAdmin.storage
-      .from('academic-notes')
-      .createSignedUploadUrl(storagePath);
-
-    if (error || !data?.signedUrl) {
-      throw new Error(error?.message || 'Could not create upload URL.');
-    }
-
-    const { data: pub } = supabaseAdmin.storage
-      .from('academic-notes')
-      .getPublicUrl(storagePath);
-
-    return res.json({
-      signedUrl: data.signedUrl,
-      token: data.token,
-      path: storagePath,
-      publicUrl: pub.publicUrl,
+    const target = await createSignedUploadTarget({
+      folder,
+      ownerId: req.staff.id,
+      originalName: rawFileName,
+      contentType: req.body?.contentType,
+      fileSize: req.body?.fileSize,
     });
+
+    return res.json(target);
   } catch (err) {
     console.error('Upload URL error:', err?.message || err);
     return res
-      .status(500)
+      .status(err.statusCode || 500)
       .json({ error: err.message || 'Failed to prepare file upload.' });
   }
 });
@@ -381,7 +370,7 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
     }
 
     let resourceUrl = String(req.body?.resourceUrl || '').trim() || null;
-    let fileName = null;
+    let fileName = String(req.body?.fileName || '').trim() || null;
 
     if (req.file) {
       const uploaded = await uploadBufferToStorage({
@@ -393,6 +382,12 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
       });
       resourceUrl = uploaded.publicUrl;
       fileName = uploaded.fileName;
+    }
+
+    if (resourceUrl && !/^(https?:\/\/|\/api\/mock-storage\/)/i.test(resourceUrl)) {
+      return res.status(400).json({
+        error: 'Resource URL must start with http:// or https://.',
+      });
     }
 
     const rawTitle = String(req.body?.title || '').trim();
@@ -548,7 +543,7 @@ router.put('/syllabus/:id', optionalSingleFileUpload, async (req, res) => {
     }
 
     let resourceUrl = String(req.body?.resourceUrl || existing.resource_url || '').trim();
-    let fileName = null;
+    let fileName = String(req.body?.fileName || '').trim() || null;
 
     if (req.file) {
       const uploaded = await uploadBufferToStorage({
@@ -560,6 +555,12 @@ router.put('/syllabus/:id', optionalSingleFileUpload, async (req, res) => {
       });
       resourceUrl = uploaded.publicUrl;
       fileName = uploaded.fileName;
+    }
+
+    if (resourceUrl && !/^(https?:\/\/|\/api\/mock-storage\/)/i.test(resourceUrl)) {
+      return res.status(400).json({
+        error: 'Resource URL must start with http:// or https://.',
+      });
     }
 
     if (!resourceUrl) {

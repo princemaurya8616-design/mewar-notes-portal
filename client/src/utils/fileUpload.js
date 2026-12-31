@@ -1,4 +1,4 @@
-import { getStoredSessionToken } from '../services/api.js';
+import { apiRequest, getStoredSessionToken } from '../services/api.js';
 
 const COMPRESSIBLE_IMAGE_TYPES = new Set([
   'image/jpeg',
@@ -12,6 +12,7 @@ const COMPRESSIBLE_IMAGE_TYPES = new Set([
 ]);
 
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|avif|svg|heic|heif)$/i;
+const SAFE_GATEWAY_FALLBACK_BYTES = 3.5 * 1024 * 1024; // Safe ceiling under Vercel's 4.5 MB limit
 
 export function isImageFileLike(file) {
   if (!file) return false;
@@ -40,8 +41,8 @@ export async function cloneFileToMemory(file, fallbackMime = '') {
   if (!file) return file;
   if (file._inMemoryPrepared) return file;
   try {
-    // Buffer up to 25 MB (full server limit) into memory immediately on file pick
-    if (file.size <= 25 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
+    // Buffer up to 50 MB into memory immediately on file pick
+    if (file.size <= 50 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
       const buf = await file.arrayBuffer();
       const cloned = new File([buf], file.name || 'attachment', {
         type: fallbackMime || file.type || 'application/octet-stream',
@@ -209,9 +210,12 @@ function sendFormDataOnce(endpoint, formData, { method = 'POST', onProgress, tim
         window.dispatchEvent(new CustomEvent('mu:unauthorized', { detail: { path: endpoint } }));
       }
 
-      const error = new Error(
-        data?.error || `Upload failed with status ${xhr.status || 'network error'}`
-      );
+      const fallbackMessage =
+        xhr.status === 413
+          ? 'File exceeds gateway payload limit. Please retry direct storage upload.'
+          : `Upload failed with status ${xhr.status || 'network error'}`;
+
+      const error = new Error(data?.error || fallbackMessage);
       error.status = xhr.status;
       error.data = data;
       reject(error);
@@ -251,6 +255,158 @@ export async function xhrUploadWithProgress(
       return sendFormDataOnce(endpoint, formData, { method, onProgress, timeoutMs });
     }
     throw err;
+  }
+}
+
+function putToSignedTargetOnce(target, file, { onProgress, timeoutMs = 300000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const isMockTarget = target?.mode === 'mock';
+    xhr.open('PUT', target.signedUrl, true);
+    xhr.withCredentials = Boolean(isMockTarget);
+    xhr.timeout = timeoutMs;
+
+    if (xhr.upload && typeof onProgress === 'function') {
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(98, Math.max(2, Math.round((evt.loaded / evt.total) * 100)));
+          onProgress(pct);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(99);
+        resolve(target);
+        return;
+      }
+
+      let errMsg = `Direct storage upload failed (${xhr.status}).`;
+      try {
+        const parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        if (parsed?.message || parsed?.error) {
+          errMsg = parsed.message || parsed.error;
+        }
+      } catch {
+        // Ignore non-JSON error body
+      }
+
+      const error = new Error(errMsg);
+      error.status = xhr.status;
+      if ([502, 503, 504].includes(xhr.status)) {
+        error.isTransient = true;
+      }
+      reject(error);
+    };
+
+    xhr.onerror = () => {
+      const err = new Error('Direct storage network connection interrupted.');
+      err.isTransient = true;
+      reject(err);
+    };
+
+    xhr.ontimeout = () => {
+      const err = new Error('Direct storage upload timed out.');
+      err.isTransient = true;
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Upload was cancelled.'));
+    };
+
+    if (isMockTarget) {
+      xhr.setRequestHeader(
+        'Content-Type',
+        file?.type || target?.contentType || 'application/octet-stream'
+      );
+      xhr.send(file);
+    } else {
+      // Exact multipart format expected by Supabase Storage object/upload/sign endpoint
+      const body = new FormData();
+      body.append('cacheControl', '3600');
+      body.append('', file, file?.name || target?.fileName || 'attachment');
+      xhr.send(body);
+    }
+  });
+}
+
+async function uploadToSignedUrlWithProgress(target, file, options = {}) {
+  try {
+    return await putToSignedTargetOnce(target, file, options);
+  } catch (err) {
+    if (err?.isTransient) {
+      await new Promise((r) => setTimeout(r, 450));
+      return putToSignedTargetOnce(target, file, options);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Fastest sustainable upload flow:
+ * 1) Request a short-lived signed upload URL from Express (< 1 KB JSON)
+ * 2) Stream file directly from browser -> Supabase Storage via XHR PUT (bypasses Vercel 4.5 MB limit & 2x faster)
+ * 3) Fall back to same-origin multipart only for small files (<= 3.5 MB) if direct storage is blocked
+ */
+export async function uploadFileToStorageDirect({
+  file,
+  urlEndpoint,
+  urlPayload = {},
+  fallbackEndpoint = '',
+  fallbackFields = {},
+  fallbackMethod = 'POST',
+  onProgress,
+  timeoutMs = 300000,
+}) {
+  const prepared = await prepareFileForUpload(file);
+  if (!prepared) {
+    throw new Error('No file selected.');
+  }
+
+  let target = null;
+  try {
+    target = await apiRequest(urlEndpoint, {
+      method: 'POST',
+      body: JSON.stringify({
+        fileName: prepared.name || file?.name || 'attachment',
+        contentType: prepared.type || 'application/octet-stream',
+        fileSize: prepared.size || 0,
+        ...urlPayload,
+      }),
+    });
+  } catch (signErr) {
+    if (fallbackEndpoint && prepared.size <= SAFE_GATEWAY_FALLBACK_BYTES) {
+      return uploadFileDirect(fallbackEndpoint, prepared, fallbackFields, {
+        method: fallbackMethod,
+        onProgress,
+        timeoutMs,
+      });
+    }
+    throw signErr;
+  }
+
+  try {
+    await uploadToSignedUrlWithProgress(target, prepared, {
+      onProgress,
+      timeoutMs,
+    });
+    return {
+      publicUrl: target.publicUrl,
+      path: target.path,
+      attachmentKind: target.attachmentKind,
+      fileName: target.fileName || prepared.name || file?.name || 'attachment',
+    };
+  } catch (directErr) {
+    if (fallbackEndpoint && prepared.size <= SAFE_GATEWAY_FALLBACK_BYTES) {
+      return uploadFileDirect(fallbackEndpoint, prepared, fallbackFields, {
+        method: fallbackMethod,
+        onProgress,
+        timeoutMs,
+      });
+    }
+    throw directErr;
   }
 }
 

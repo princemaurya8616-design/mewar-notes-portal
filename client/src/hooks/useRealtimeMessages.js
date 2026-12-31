@@ -5,7 +5,7 @@ import { subscribePortalRealtime } from '../services/realtimeSocket.js';
 import {
   isImageFileLike,
   prepareFileForUpload,
-  xhrUploadWithProgress,
+  uploadFileToStorageDirect,
 } from '../utils/fileUpload.js';
 
 const CHAT_CACHE_KEY = 'mu_realtime_channel_v1';
@@ -343,19 +343,28 @@ export function useRealtimeMessages() {
             file,
             execute: async ({ preparedFile, onProgress }) => {
               const readyFile = preparedFile || (await prepareFileForUpload(file));
-              const formData = new FormData();
-              formData.append('body', body.trim());
-              formData.append('linkUrl', linkUrl.trim());
-              formData.append('messageType', messageType);
-              if (departmentCode) {
-                formData.append('departmentCode', departmentCode);
-              }
-              formData.append(
-                'file',
-                readyFile,
-                readyFile?.name || file?.name || 'attachment'
-              );
-              return xhrUploadWithProgress('/messages', formData, { onProgress });
+              const uploaded = await uploadFileToStorageDirect({
+                file: readyFile,
+                urlEndpoint: '/messages/upload-url',
+                urlPayload: {
+                  departmentCode: departmentCode || currentActor?.departmentCode || 'ALL',
+                },
+                onProgress,
+              });
+
+              onProgress?.(99);
+              return postMessageWithRetry({
+                method: 'POST',
+                body: JSON.stringify({
+                  body: body.trim(),
+                  linkUrl: linkUrl.trim(),
+                  messageType,
+                  departmentCode: departmentCode || undefined,
+                  attachmentUrl: uploaded.publicUrl,
+                  attachmentName: uploaded.fileName || readyFile?.name || file?.name || 'attachment',
+                  attachmentKind: uploaded.attachmentKind || (isImageFile ? 'image' : 'file'),
+                }),
+              });
             },
           });
         } else {

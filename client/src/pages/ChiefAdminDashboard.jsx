@@ -35,7 +35,7 @@ import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
 import {
   prepareFileForUpload,
-  xhrUploadWithProgress,
+  uploadFileToStorageDirect,
 } from '../utils/fileUpload.js';
 
 const UNIVERSITY_FACULTIES = [
@@ -366,23 +366,37 @@ export default function ChiefAdminDashboard() {
     const targetDeptSnapshot = excelTargetDept;
 
     try {
-      const prepared = await prepareFileForUpload(fileSnapshot);
-      const formData = new FormData();
-      formData.append('file', prepared, fileSnapshot.name);
-      if (targetDeptSnapshot) {
-        formData.append('targetDepartment', targetDeptSnapshot);
-      }
-
       const data = await startUploadTask({
-        label: fileSnapshot.name,
-        subtitle: 'Importing students & syncing DB',
-        eventType: 'student_excel_import',
-        run: (onProgress) =>
-          xhrUploadWithProgress('/api/chief-admin/students/import', {
-            method: 'POST',
-            formData,
+        label: `Importing ${fileSnapshot.name}`,
+        kind: 'excel_import',
+        file: fileSnapshot,
+        execute: async ({ preparedFile, onProgress }) => {
+          const readyFile = preparedFile || (await prepareFileForUpload(fileSnapshot));
+          const uploaded = await uploadFileToStorageDirect({
+            file: readyFile,
+            urlEndpoint: '/chief-admin/students/import-url',
+            fallbackEndpoint: '/chief-admin/students/import',
+            fallbackFields: targetDeptSnapshot
+              ? { targetDepartment: targetDeptSnapshot }
+              : {},
             onProgress,
-          }),
+          });
+
+          if (uploaded?.summary) {
+            return uploaded;
+          }
+
+          onProgress?.(98);
+          return apiRequest('/chief-admin/students/import', {
+            method: 'POST',
+            timeoutMs: 30000,
+            body: JSON.stringify({
+              storagePath: uploaded.path,
+              fileName: uploaded.fileName || fileSnapshot.name,
+              targetDepartment: targetDeptSnapshot || undefined,
+            }),
+          });
+        },
       });
 
       setImportSummary(data.summary);

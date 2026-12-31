@@ -37,7 +37,10 @@ import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
-import { prepareFileForUpload, uploadFileDirect } from '../utils/fileUpload.js';
+import {
+  prepareFileForUpload,
+  uploadFileToStorageDirect,
+} from '../utils/fileUpload.js';
 
 const YEAR_OPTIONS = [
   '1 YEAR',
@@ -85,12 +88,14 @@ const EMPTY_NOTE_FORM = {
 };
 
 async function uploadNoteFile(file, departmentCode, onProgress) {
-  const res = await uploadFileDirect(
-    '/teacher/notes/upload',
+  const res = await uploadFileToStorageDirect({
     file,
-    { departmentCode },
-    { onProgress }
-  );
+    urlEndpoint: '/teacher/notes/upload-url',
+    urlPayload: { departmentCode, scope: 'notes' },
+    fallbackEndpoint: '/teacher/notes/upload',
+    fallbackFields: { departmentCode },
+    onProgress,
+  });
   return res.publicUrl;
 }
 

@@ -15,32 +15,83 @@ function getMockClient() {
 let realAdmin = null;
 let realAnon = null;
 
-async function probeSupabaseConnection(client, timeoutMs = 8000) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const probe = await client
-        .from('system_bootstrap_state')
-        .select('id')
-        .limit(1)
-        .abortSignal(controller.signal);
+function isTransientNetworkError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const msg = String(err.message || '').toLowerCase();
+  const code = String(err.code || err.cause?.code || '').toUpperCase();
+  return (
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    msg.includes('fetch failed') ||
+    msg.includes('aborted') ||
+    msg.includes('timed out') ||
+    msg.includes('network') ||
+    ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)
+  );
+}
 
-      const msg = String(probe.error?.message || '');
-      if (probe.error && msg.includes('AbortError') && attempt === 0) {
+async function resilientSupabaseFetch(input, init = {}) {
+  const method = String(init?.method || 'GET').toUpperCase();
+  const urlStr = typeof input === 'string' ? input : String(input?.url || '');
+  const canRetry =
+    method === 'GET' ||
+    method === 'HEAD' ||
+    urlStr.includes('/auth/v1/token') ||
+    urlStr.includes('/auth/v1/user');
+
+  const maxAttempts = canRetry ? 2 : 1;
+  let lastError = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 16000);
+
+    const upstreamSignal = init?.signal;
+    const onUpstreamAbort = () => controller.abort();
+    if (upstreamSignal) {
+      if (upstreamSignal.aborted) {
+        clearTimeout(timeoutId);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      upstreamSignal.addEventListener('abort', onUpstreamAbort, { once: true });
+    }
+
+    try {
+      const response = await fetch(input, {
+        ...init,
+        signal: controller.signal,
+      });
+
+      if (
+        canRetry &&
+        attempt === 0 &&
+        [502, 503, 504].includes(response.status)
+      ) {
+        await new Promise((r) => setTimeout(r, 350));
         continue;
       }
-      return probe;
+
+      return response;
     } catch (err) {
-      if (err?.name === 'AbortError' && attempt === 0) {
+      lastError = err;
+      if (upstreamSignal?.aborted) {
+        throw err;
+      }
+      if (canRetry && attempt === 0 && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 350));
         continue;
       }
-      return { error: err };
+      throw err;
     } finally {
-      clearTimeout(timer);
+      clearTimeout(timeoutId);
+      if (upstreamSignal) {
+        upstreamSignal.removeEventListener('abort', onUpstreamAbort);
+      }
     }
   }
-  return { error: new Error('Supabase connection probe timed out') };
+
+  throw lastError || new Error('Supabase request failed');
 }
 
 if (isSupabaseConfigured) {
@@ -49,40 +100,26 @@ if (isSupabaseConfigured) {
       throw new Error('SUPABASE_URL must start with http:// or https://');
     }
     realAdmin = createClient(env.supabaseUrl, env.supabaseServiceRoleKey, {
+      global: {
+        fetch: resilientSupabaseFetch,
+      },
       auth: {
         autoRefreshToken: false,
         persistSession: false,
       },
     });
     realAnon = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+      global: {
+        fetch: resilientSupabaseFetch,
+      },
       auth: {
         autoRefreshToken: false,
         persistSession: false,
       },
     });
-
-    // Probe connectivity with generous cold-start timeout; fall back to seeded in-memory DB if unreachable
-    const probe = await probeSupabaseConnection(realAdmin, 8000);
-
-    if (probe.error) {
-      const msg = String(probe.error.message || '');
-      if (
-        msg.includes('fetch failed') ||
-        msg.includes('AbortError') ||
-        msg.includes('timed out') ||
-        msg.includes('ENOTFOUND') ||
-        msg.includes('ECONNREFUSED') ||
-        probe.error.code === 'PGRST205'
-      ) {
-        console.info(
-          '[Mewar Notes Portal] Supabase unreachable or schema not initialized — using seeded in-memory database.'
-        );
-        useMock = true;
-      }
-    }
   } catch (err) {
-    console.info(
-      `[Mewar Notes Portal] Supabase initialization skipped (${err?.message || 'unavailable'}) — using seeded in-memory database.`
+    console.error(
+      `[Mewar Notes Portal] Supabase configuration error (${err?.message || 'invalid'}) — using seeded in-memory database.`
     );
     useMock = true;
   }
@@ -113,6 +150,7 @@ export function createUserSupabaseClient(accessToken) {
   }
   return createClient(env.supabaseUrl, env.supabaseAnonKey, {
     global: {
+      fetch: resilientSupabaseFetch,
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },

@@ -21,7 +21,7 @@ import {
   insertPortalMessageWithCompat,
 } from '../utils/schemaCompat.js';
 import {
-  detectAttachmentKind,
+  createSignedUploadTarget,
   uploadBufferToStorage,
 } from '../utils/storageUpload.js';
 
@@ -249,38 +249,20 @@ router.post('/upload-url', async (req, res) => {
       return res.status(400).json({ error: 'File name is required.' });
     }
 
-    const ext = path.extname(rawFileName).toLowerCase() || '.bin';
-    const baseName =
-      path
-        .basename(rawFileName, path.extname(rawFileName))
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 60) || 'file';
     const deptFolder = req.actor.departmentCode || 'ALL';
-    const storagePath = `messages/${deptFolder}/${req.actor.id}/${Date.now()}-${baseName}${ext}`;
-
-    const { data, error } = await supabaseAdmin.storage
-      .from('academic-notes')
-      .createSignedUploadUrl(storagePath);
-
-    if (error || !data?.signedUrl) {
-      throw new Error(error?.message || 'Could not create upload URL.');
-    }
-
-    const { data: pub } = supabaseAdmin.storage
-      .from('academic-notes')
-      .getPublicUrl(storagePath);
-
-    return res.json({
-      signedUrl: data.signedUrl,
-      token: data.token,
-      path: storagePath,
-      publicUrl: pub.publicUrl,
-      attachmentKind: detectAttachmentKind(rawFileName, req.body?.contentType),
+    const target = await createSignedUploadTarget({
+      folder: `messages/${deptFolder}`,
+      ownerId: req.actor.id,
+      originalName: rawFileName,
+      contentType: req.body?.contentType,
+      fileSize: req.body?.fileSize,
     });
+
+    return res.json(target);
   } catch (err) {
     console.error('Message upload URL error:', err?.message || err);
     return res
-      .status(500)
+      .status(err.statusCode || 500)
       .json({ error: err.message || 'Failed to prepare attachment upload.' });
   }
 });

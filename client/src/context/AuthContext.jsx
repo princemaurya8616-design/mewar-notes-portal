@@ -100,7 +100,31 @@ export function AuthProvider({ children }) {
       writeCachedAuth(next);
       setAuthState(next);
       return data;
-    } catch {
+    } catch (err) {
+      const isAuthRejected = err?.status === 401 || err?.status === 403;
+      if (isAuthRejected) {
+        clearStoredSessionToken();
+        clearAllPortalCaches();
+        setAuthState({
+          loading: false,
+          authenticated: false,
+          userType: null,
+          user: null,
+          redirectTo: null,
+        });
+      } else {
+        setAuthState((prev) =>
+          prev.authenticated
+            ? { ...prev, loading: false }
+            : {
+                loading: false,
+                authenticated: false,
+                userType: null,
+                user: null,
+                redirectTo: null,
+              }
+        );
+      }
       return null;
     }
   }, []);

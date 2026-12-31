@@ -56,6 +56,7 @@ function parseConfiguredHosts() {
   const candidates = [
     env.clientOrigin,
     process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
     process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
       : '',
@@ -72,6 +73,8 @@ function parseConfiguredHosts() {
     try {
       const u = new URL(withScheme);
       origins.add(u.origin.toLowerCase());
+      origins.add(`https://${u.host.toLowerCase()}`);
+      origins.add(`http://${u.host.toLowerCase()}`);
       hosts.add(u.host.toLowerCase());
       hosts.add(u.hostname.toLowerCase());
     } catch {
@@ -112,6 +115,10 @@ export function isAllowedAppOrigin(rawOrigin, hostHeader, forwardedHostHeader) {
     if (originHost === candidate || originHostname === candidate.split(':')[0]) {
       return true;
     }
+  }
+
+  if (process.env.VERCEL && originHostname.endsWith('.vercel.app')) {
+    return hostCandidates.some((c) => c.endsWith('.vercel.app'));
   }
 
   return false;

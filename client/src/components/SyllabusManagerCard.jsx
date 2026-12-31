@@ -11,7 +11,10 @@ import {
 } from 'lucide-react';
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { apiRequest } from '../services/api.js';
-import { prepareFileForUpload, uploadFileDirect } from '../utils/fileUpload.js';
+import {
+  prepareFileForUpload,
+  uploadFileToStorageDirect,
+} from '../utils/fileUpload.js';
 
 const SYLLABUS_YEARS = [
   '1 YEAR',
@@ -210,19 +213,29 @@ export default function SyllabusManagerCard({
             ? `/teacher/syllabus/${snapReplaceId}`
             : '/teacher/syllabus';
           const method = snapReplaceId ? 'PUT' : 'POST';
-          return uploadFileDirect(
-            endpoint,
-            preparedFile || snapFile,
-            {
+          const readyFile = preparedFile || snapFile;
+
+          const uploaded = await uploadFileToStorageDirect({
+            file: readyFile,
+            urlEndpoint: '/teacher/notes/upload-url',
+            urlPayload: { departmentCode: snapDept, scope: 'syllabus' },
+            onProgress,
+          });
+
+          onProgress?.(99);
+          return apiRequest(endpoint, {
+            method,
+            body: JSON.stringify({
               departmentCode: snapDept,
               courseFilter: snapCourse,
               semester: snapSem,
               title: snapTitle,
               summary: snapSummary,
               replace: snapReplaceId ? 'true' : 'false',
-            },
-            { method, onProgress }
-          );
+              resourceUrl: uploaded.publicUrl,
+              fileName: uploaded.fileName || readyFile?.name || snapTitle,
+            }),
+          });
         },
       });
 
@@ -270,7 +283,7 @@ export default function SyllabusManagerCard({
             <span>Course Syllabus ({sortedSyllabi.length})</span>
           </h3>
           <p className="mu-card-subtitle">
-            One active syllabus per Course &amp; Year slot. Supports all formats (up to 25 MB) and updates Students live.
+            One active syllabus per Course &amp; Year slot. Supports all formats (up to 50 MB) and updates Students live.
           </p>
         </div>
       </div>
@@ -422,8 +435,8 @@ export default function SyllabusManagerCard({
                       preparingFile ? ' • Preparing...' : ''
                     }`
                   : isReplacing
-                    ? 'Select Replacement Syllabus File (up to 25 MB)'
-                    : 'Select Syllabus File (Any Format Supported — up to 25 MB)'}
+                    ? 'Select Replacement Syllabus File (up to 50 MB)'
+                    : 'Select Syllabus File (Any Format Supported — up to 50 MB)'}
             </span>
           </label>
           <input

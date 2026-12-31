@@ -4,8 +4,8 @@ import {
 } from '../config/mockSupabase.js';
 import { isUsingMockDatabase, supabaseAdmin } from '../config/supabase.js';
 
-const BUCKET_NAME = 'academic-notes';
-const MAX_BYTES = 25 * 1024 * 1024; // 25 MB
+export const BUCKET_NAME = 'academic-notes';
+export const MAX_BYTES = 50 * 1024 * 1024; // 50 MB direct to Supabase Storage
 const IMAGE_EXTENSIONS = new Set([
   '.png',
   '.jpg',
@@ -21,7 +21,7 @@ const IMAGE_EXTENSIONS = new Set([
 
 let bucketPrepared = false;
 
-async function ensureBucketAllowsAllMimes() {
+export async function ensureBucketAllowsAllMimes() {
   if (bucketPrepared || isUsingMockDatabase()) return;
   try {
     const { data: bucket } = await supabaseAdmin.storage.getBucket(BUCKET_NAME);
@@ -33,6 +33,7 @@ async function ensureBucketAllowsAllMimes() {
       });
     } else if (
       !bucket.public ||
+      Number(bucket.file_size_limit || 0) < MAX_BYTES ||
       (Array.isArray(bucket.allowed_mime_types) &&
         bucket.allowed_mime_types.length > 0)
     ) {
@@ -79,6 +80,105 @@ export function detectAttachmentKind(fileName = '', mimeType = '') {
   return 'file';
 }
 
+function buildSanitizedStorageMeta({
+  folder = 'GEN',
+  ownerId = 'staff',
+  originalName = 'file',
+  contentType = 'application/octet-stream',
+}) {
+  const rawName = String(originalName || 'file').trim() || 'file';
+  const rawExt = path.extname(rawName).toLowerCase().replace(/[^a-z0-9.]/g, '');
+  const ext = rawExt || '.bin';
+  const baseName =
+    path
+      .basename(rawName, path.extname(rawName))
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 60) || 'attachment';
+
+  const safeFolder = String(folder || 'GEN')
+    .replace(/\.\./g, '')
+    .replace(/[^a-zA-Z0-9/_-]/g, '_')
+    .replace(/^\/+|\/+$/g, '') || 'GEN';
+  const safeOwner = String(ownerId || 'staff').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const storagePath = `${safeFolder}/${safeOwner}/${uniqueSuffix}-${baseName}${ext}`;
+  const mime = normalizeMimeType(ext, contentType);
+  const attachmentKind = detectAttachmentKind(rawName, mime);
+
+  return { rawName, storagePath, mime, attachmentKind };
+}
+
+export async function createSignedUploadTarget({
+  folder = 'GEN',
+  ownerId = 'staff',
+  originalName = 'file',
+  contentType = 'application/octet-stream',
+  fileSize = 0,
+}) {
+  const numericSize = Number(fileSize || 0);
+  if (numericSize > MAX_BYTES) {
+    const err = new Error('File exceeds the 50 MB upload limit.');
+    err.statusCode = 413;
+    throw err;
+  }
+
+  const { rawName, storagePath, mime, attachmentKind } = buildSanitizedStorageMeta({
+    folder,
+    ownerId,
+    originalName,
+    contentType,
+  });
+
+  if (isUsingMockDatabase()) {
+    const mockUrl = `/api/mock-storage/${encodeURIComponent(storagePath)}`;
+    return {
+      mode: 'mock',
+      signedUrl: mockUrl,
+      token: null,
+      path: storagePath,
+      publicUrl: mockUrl,
+      attachmentKind,
+      fileName: rawName,
+      contentType: mime,
+    };
+  }
+
+  if (!bucketPrepared) {
+    await ensureBucketAllowsAllMimes();
+  }
+
+  let signResult = await supabaseAdmin.storage
+    .from(BUCKET_NAME)
+    .createSignedUploadUrl(storagePath, { upsert: true });
+
+  if (signResult.error || !signResult.data?.signedUrl) {
+    bucketPrepared = false;
+    await ensureBucketAllowsAllMimes();
+    signResult = await supabaseAdmin.storage
+      .from(BUCKET_NAME)
+      .createSignedUploadUrl(storagePath, { upsert: true });
+  }
+
+  if (signResult.error || !signResult.data?.signedUrl) {
+    throw new Error(signResult.error?.message || 'Could not create upload URL.');
+  }
+
+  const { data: pub } = supabaseAdmin.storage
+    .from(BUCKET_NAME)
+    .getPublicUrl(storagePath);
+
+  return {
+    mode: 'signed',
+    signedUrl: signResult.data.signedUrl,
+    token: signResult.data.token,
+    path: storagePath,
+    publicUrl: pub.publicUrl,
+    attachmentKind,
+    fileName: rawName,
+    contentType: mime,
+  };
+}
+
 export async function uploadBufferToStorage({
   folder = 'GEN',
   ownerId = 'staff',
@@ -93,7 +193,7 @@ export async function uploadBufferToStorage({
   }
 
   if (buffer.length > MAX_BYTES) {
-    const err = new Error('File exceeds the 25 MB upload limit.');
+    const err = new Error('File exceeds the 50 MB upload limit.');
     err.statusCode = 413;
     throw err;
   }
