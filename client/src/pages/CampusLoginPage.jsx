@@ -16,12 +16,12 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import MewarLoaderScreen from '../components/MewarLoaderScreen.jsx';
 import PWAInstallButton from '../components/PWAInstallButton.jsx';
 import UniversityCrest from '../components/UniversityCrest.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { apiRequest } from '../services/api.js';
+import { apiRequest, getStoredSessionToken } from '../services/api.js';
 
 const INVALID_MUR_MESSAGE =
   'Student Not Found. Please check your MUR ID or contact your department.';
@@ -76,8 +76,9 @@ export default function CampusLoginPage({ defaultMode = 'student' }) {
   const [forgotMessage, setForgotMessage] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
 
-  const { authenticated, redirectTo, loginStudent, loginStaff } = useAuth();
+  const { loading, authenticated, redirectTo, loginStudent, loginStaff } = useAuth();
   const navigate = useNavigate();
+  const hasSavedToken = Boolean(getStoredSessionToken());
 
   useEffect(() => {
     setMode(defaultMode);
@@ -159,6 +160,19 @@ export default function CampusLoginPage({ defaultMode = 'student' }) {
   };
 
   const isStudent = mode === 'student';
+
+  if (authenticated && redirectTo) {
+    return <Navigate to={redirectTo} replace />;
+  }
+
+  if (loading && hasSavedToken) {
+    return (
+      <MewarLoaderScreen
+        title="Aapka home page khul raha hai..."
+        subtitle="Mewar University saved session verify ho raha hai"
+      />
+    );
+  }
 
   return (
     <div className="mu-campus-shell">

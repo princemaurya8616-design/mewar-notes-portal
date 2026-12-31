@@ -37,39 +37,55 @@ function writeSeenTs(actor, ts) {
 }
 
 function readChatCache() {
-  try {
-    const raw = sessionStorage.getItem(CHAT_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && Array.isArray(parsed.messages)) {
-      return parsed;
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      const raw = store.getItem(CHAT_CACHE_KEY);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.messages)) {
+        return parsed;
+      }
+    } catch {
+      // Ignore storage errors
     }
-  } catch {
-    // Ignore storage errors
   }
   return null;
 }
 
 function writeChatCache(payload) {
+  let serialized = '';
   try {
     const serializableMessages = (payload.messages || [])
       .filter((m) => !m._optimistic)
       .slice(-60)
       .map(({ _clientKey, _localPreviewUrl, ...rest }) => rest);
 
-    sessionStorage.setItem(
-      CHAT_CACHE_KEY,
-      JSON.stringify({
-        actor: payload.actor || null,
-        canPost: Boolean(payload.canPost),
-        canSendNotice: Boolean(payload.canSendNotice),
-        canSendEmergency: Boolean(payload.canSendEmergency),
-        messages: serializableMessages,
-        notices: payload.notices || [],
-      })
-    );
+    serialized = JSON.stringify({
+      actor: payload.actor || null,
+      canPost: Boolean(payload.canPost),
+      canSendNotice: Boolean(payload.canSendNotice),
+      canSendEmergency: Boolean(payload.canSendEmergency),
+      messages: serializableMessages,
+      notices: payload.notices || [],
+    });
   } catch {
-    // Ignore storage errors
+    return;
+  }
+
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      store.setItem(CHAT_CACHE_KEY, serialized);
+    } catch {
+      // Ignore storage errors
+    }
   }
 }
 

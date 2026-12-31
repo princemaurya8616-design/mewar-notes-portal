@@ -3,68 +3,110 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
   apiRequest,
   clearStoredSessionToken,
+  getStoredSessionToken,
   setStoredSessionToken,
 } from '../services/api.js';
 
 const AuthContext = createContext(null);
 const AUTH_CACHE_KEY = 'mu_auth_snapshot_v1';
+const PERSISTENT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-function clearAllPortalCaches() {
+function clearStorageByPrefix(storage, prefix) {
+  if (!storage) return;
   try {
-    sessionStorage.removeItem(AUTH_CACHE_KEY);
-    sessionStorage.removeItem('mu_realtime_channel_v1');
-    Object.keys(sessionStorage)
-      .filter((k) => k.startsWith('mu_student_dash_'))
-      .forEach((k) => sessionStorage.removeItem(k));
+    Object.keys(storage)
+      .filter((k) => k.startsWith(prefix))
+      .forEach((k) => storage.removeItem(k));
   } catch {
     // Ignore storage errors
   }
 }
 
-function readCachedAuth() {
-  try {
-    const raw = sessionStorage.getItem(AUTH_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed?.authenticated && parsed?.user && parsed?.userType) {
-      return {
-        loading: false,
-        authenticated: true,
-        userType: parsed.userType,
-        user: parsed.user,
-        redirectTo: parsed.redirectTo || null,
-        verifiedAt: parsed.verifiedAt || 0,
-      };
+function clearAllPortalCaches() {
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      store.removeItem(AUTH_CACHE_KEY);
+      store.removeItem('mu_realtime_channel_v1');
+      clearStorageByPrefix(store, 'mu_student_dash_');
+    } catch {
+      // Ignore storage errors
     }
-  } catch {
-    // Ignore storage errors
+  }
+}
+
+function readCachedAuth() {
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      const raw = store.getItem(AUTH_CACHE_KEY);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed?.authenticated && parsed?.user && parsed?.userType) {
+        const verifiedAt = Number(parsed.verifiedAt || 0);
+        if (verifiedAt > 0 && Date.now() - verifiedAt > PERSISTENT_SESSION_TTL_MS) {
+          continue;
+        }
+        // Check if session token was explicitly cleared in localStorage
+        const hasToken = Boolean(getStoredSessionToken());
+        if (!hasToken && store === localStorage && verifiedAt > 0) {
+          // Even if bearer token was unavailable (cookie-only), keep snapshot up to 7d
+          // unless user explicitly logged out (which clears AUTH_CACHE_KEY too).
+        }
+        return {
+          loading: false,
+          authenticated: true,
+          userType: parsed.userType,
+          user: parsed.user,
+          redirectTo: parsed.redirectTo || null,
+          verifiedAt,
+        };
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
   return null;
 }
 
 function writeCachedAuth(state) {
-  try {
-    if (state?.authenticated && state?.user) {
-      sessionStorage.setItem(
-        AUTH_CACHE_KEY,
-        JSON.stringify({
+  const payload =
+    state?.authenticated && state?.user
+      ? JSON.stringify({
           authenticated: true,
           userType: state.userType,
           user: state.user,
           redirectTo: state.redirectTo || null,
           verifiedAt: Date.now(),
         })
-      );
-    } else {
-      sessionStorage.removeItem(AUTH_CACHE_KEY);
+      : '';
+
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      if (payload) {
+        store.setItem(AUTH_CACHE_KEY, payload);
+      } else {
+        store.removeItem(AUTH_CACHE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
     }
-  } catch {
-    // Ignore storage errors
   }
 }
 
@@ -82,51 +124,74 @@ export function AuthProvider({ children }) {
     );
   });
 
+  const authEpochRef = useRef(0);
+  const inFlightRefreshRef = useRef(null);
+
   const refreshSession = useCallback(async () => {
-    try {
-      const data = await apiRequest('/auth/session', { method: 'GET' });
-      const authenticated = Boolean(data.authenticated);
-      if (!authenticated) {
-        clearStoredSessionToken();
-        clearAllPortalCaches();
-      }
-      const next = {
-        loading: false,
-        authenticated,
-        userType: authenticated ? data.userType || null : null,
-        user: authenticated ? data.user || null : null,
-        redirectTo: authenticated ? data.redirectTo || null : null,
-      };
-      writeCachedAuth(next);
-      setAuthState(next);
-      return data;
-    } catch (err) {
-      const isAuthRejected = err?.status === 401 || err?.status === 403;
-      if (isAuthRejected) {
-        clearStoredSessionToken();
-        clearAllPortalCaches();
-        setAuthState({
-          loading: false,
-          authenticated: false,
-          userType: null,
-          user: null,
-          redirectTo: null,
-        });
-      } else {
-        setAuthState((prev) =>
-          prev.authenticated
-            ? { ...prev, loading: false }
-            : {
-                loading: false,
-                authenticated: false,
-                userType: null,
-                user: null,
-                redirectTo: null,
-              }
-        );
-      }
-      return null;
+    if (inFlightRefreshRef.current) {
+      return inFlightRefreshRef.current;
     }
+
+    const requestEpoch = authEpochRef.current;
+    const task = (async () => {
+      try {
+        const data = await apiRequest('/auth/session', { method: 'GET' });
+        if (requestEpoch !== authEpochRef.current) {
+          return null;
+        }
+        const authenticated = Boolean(data.authenticated);
+        if (!authenticated) {
+          clearStoredSessionToken();
+          clearAllPortalCaches();
+        }
+        const next = {
+          loading: false,
+          authenticated,
+          userType: authenticated ? data.userType || null : null,
+          user: authenticated ? data.user || null : null,
+          redirectTo: authenticated ? data.redirectTo || null : null,
+        };
+        writeCachedAuth(next);
+        setAuthState(next);
+        return data;
+      } catch (err) {
+        if (requestEpoch !== authEpochRef.current) {
+          return null;
+        }
+        const isAuthRejected = err?.status === 401 || err?.status === 403;
+        if (isAuthRejected) {
+          clearStoredSessionToken();
+          clearAllPortalCaches();
+          setAuthState({
+            loading: false,
+            authenticated: false,
+            userType: null,
+            user: null,
+            redirectTo: null,
+          });
+        } else {
+          setAuthState((prev) =>
+            prev.authenticated
+              ? { ...prev, loading: false }
+              : {
+                  loading: false,
+                  authenticated: false,
+                  userType: null,
+                  user: null,
+                  redirectTo: null,
+                }
+          );
+        }
+        return null;
+      } finally {
+        if (inFlightRefreshRef.current === task) {
+          inFlightRefreshRef.current = null;
+        }
+      }
+    })();
+
+    inFlightRefreshRef.current = task;
+    return task;
   }, []);
 
   useEffect(() => {
@@ -143,10 +208,14 @@ export function AuthProvider({ children }) {
   }, [refreshSession]);
 
   const loginStudent = useCallback(async (murId) => {
+    authEpochRef.current += 1;
+    inFlightRefreshRef.current = null;
+
     const data = await apiRequest('/auth/student-login', {
       method: 'POST',
       body: JSON.stringify({ murId }),
     });
+    authEpochRef.current += 1;
     if (data?.sessionToken) {
       setStoredSessionToken(data.sessionToken);
     }
@@ -156,7 +225,7 @@ export function AuthProvider({ children }) {
       authenticated: true,
       userType: 'student',
       user: data.student,
-      redirectTo: data.redirectTo,
+      redirectTo: data.redirectTo || '/student-dashboard',
     };
     writeCachedAuth(next);
     setAuthState(next);
@@ -164,10 +233,14 @@ export function AuthProvider({ children }) {
   }, []);
 
   const loginStaff = useCallback(async (loginId, password) => {
+    authEpochRef.current += 1;
+    inFlightRefreshRef.current = null;
+
     const data = await apiRequest('/auth/staff-login', {
       method: 'POST',
       body: JSON.stringify({ loginId, password }),
     });
+    authEpochRef.current += 1;
     if (data?.accessToken) {
       setStoredSessionToken(data.accessToken);
     }
@@ -185,11 +258,14 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
+    authEpochRef.current += 1;
+    inFlightRefreshRef.current = null;
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
     } catch {
       // Ignore network errors during logout
     } finally {
+      authEpochRef.current += 1;
       clearStoredSessionToken();
       clearAllPortalCaches();
       setAuthState({

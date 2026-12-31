@@ -62,30 +62,47 @@ function getCacheKey(murId) {
 }
 
 function readCachedDashboard(murId) {
-  try {
-    const raw = sessionStorage.getItem(getCacheKey(murId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.student && Array.isArray(parsed.notes)) {
-      return parsed;
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      const raw = store.getItem(getCacheKey(murId));
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.student && Array.isArray(parsed.notes)) {
+        return parsed;
+      }
+    } catch {
+      // Ignore storage errors
     }
-  } catch {
-    // Ignore storage errors
   }
   return null;
 }
 
 function writeCachedDashboard(murId, payload) {
+  let serialized = '';
   try {
-    const serialized = JSON.stringify({ ...payload, _cachedAt: Date.now() });
-    if (payload?.student?.murId) {
-      sessionStorage.setItem(getCacheKey(payload.student.murId), serialized);
-    }
-    if (murId) {
-      sessionStorage.setItem(getCacheKey(murId), serialized);
-    }
+    serialized = JSON.stringify({ ...payload, _cachedAt: Date.now() });
   } catch {
-    // Ignore storage errors
+    return;
+  }
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!store) continue;
+    try {
+      if (payload?.student?.murId) {
+        store.setItem(getCacheKey(payload.student.murId), serialized);
+      }
+      if (murId) {
+        store.setItem(getCacheKey(murId), serialized);
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
 }
 
@@ -499,6 +516,8 @@ export default function StudentDashboard() {
 
   const searchInputRef = useRef(null);
   const contentScrollRef = useRef(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   useEffect(() => {
     setLastSeenNotifTs(readNotifSeenTs(authUser?.murId));
@@ -511,7 +530,7 @@ export default function StudentDashboard() {
 
   const loadDashboard = useCallback(
     async ({ silent = false } = {}) => {
-      if (!silent && !data) {
+      if (!silent && !dataRef.current) {
         setLoading(true);
       }
       try {
@@ -521,18 +540,24 @@ export default function StudentDashboard() {
         writeCachedDashboard(authUser?.murId, res);
       } catch (err) {
         if (err?.status === 401) {
-          try {
-            Object.keys(sessionStorage)
-              .filter((k) => k.startsWith('mu_student_dash_'))
-              .forEach((k) => sessionStorage.removeItem(k));
-          } catch {
-            // Ignore storage errors
+          for (const store of [
+            typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+            typeof localStorage !== 'undefined' ? localStorage : null,
+          ]) {
+            if (!store) continue;
+            try {
+              Object.keys(store)
+                .filter((k) => k.startsWith('mu_student_dash_'))
+                .forEach((k) => store.removeItem(k));
+            } catch {
+              // Ignore storage errors
+            }
           }
           await logout();
           navigate('/', { replace: true });
           return;
         }
-        if (!data) {
+        if (!dataRef.current) {
           setError(err.message || 'Unable to load academic notes.');
         }
       } finally {
@@ -1371,9 +1396,18 @@ export default function StudentDashboard() {
           <div className="mu-student-content-col" ref={contentScrollRef}>
             <div className="mu-student-content-inner">
               {error && (
-              <div className="mu-alert mu-alert-error">
-                <AlertCircle size={18} />
-                <span>{error}</span>
+              <div className="mu-alert mu-alert-error" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <AlertCircle size={18} />
+                  <span>{error}</span>
+                </div>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary mu-btn-sm"
+                  onClick={() => loadDashboard()}
+                >
+                  Retry
+                </button>
               </div>
             )}
 
