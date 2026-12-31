@@ -32,7 +32,9 @@ app.use(
   helmet({
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
-    crossOriginResourcePolicy: { policy: 'same-site' },
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    xFrameOptions: false,
   })
 );
 
@@ -241,8 +243,24 @@ app.use((err, _req, res, _next) => {
 });
 
 if (!process.env.VERCEL && fs.existsSync(clientDistDir)) {
-  app.use(express.static(clientDistDir));
+  app.use(
+    express.static(clientDistDir, {
+      setHeaders(res, filePath) {
+        const base = path.basename(filePath);
+        if (
+          base === 'index.html' ||
+          base === 'sw.js' ||
+          base === 'manifest.webmanifest'
+        ) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    })
+  );
   app.get(/.*/, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.sendFile(path.join(clientDistDir, 'index.html'));
   });
 }

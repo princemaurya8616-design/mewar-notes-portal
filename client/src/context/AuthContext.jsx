@@ -5,11 +5,26 @@ import React, {
   useEffect,
   useState,
 } from 'react';
-import { apiRequest } from '../services/api.js';
+import {
+  apiRequest,
+  clearStoredSessionToken,
+  setStoredSessionToken,
+} from '../services/api.js';
 
 const AuthContext = createContext(null);
 const AUTH_CACHE_KEY = 'mu_auth_snapshot_v1';
-const AUTH_CACHE_TTL_MS = 3 * 60 * 1000;
+
+function clearAllPortalCaches() {
+  try {
+    sessionStorage.removeItem(AUTH_CACHE_KEY);
+    sessionStorage.removeItem('mu_realtime_channel_v1');
+    Object.keys(sessionStorage)
+      .filter((k) => k.startsWith('mu_student_dash_'))
+      .forEach((k) => sessionStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function readCachedAuth() {
   try {
@@ -70,39 +85,37 @@ export function AuthProvider({ children }) {
   const refreshSession = useCallback(async () => {
     try {
       const data = await apiRequest('/auth/session', { method: 'GET' });
+      const authenticated = Boolean(data.authenticated);
+      if (!authenticated) {
+        clearStoredSessionToken();
+        clearAllPortalCaches();
+      }
       const next = {
         loading: false,
-        authenticated: Boolean(data.authenticated),
-        userType: data.userType || null,
-        user: data.user || null,
-        redirectTo: data.redirectTo || null,
+        authenticated,
+        userType: authenticated ? data.userType || null : null,
+        user: authenticated ? data.user || null : null,
+        redirectTo: authenticated ? data.redirectTo || null : null,
       };
       writeCachedAuth(next);
       setAuthState(next);
       return data;
     } catch {
-      const next = {
-        loading: false,
-        authenticated: false,
-        userType: null,
-        user: null,
-        redirectTo: null,
-      };
-      writeCachedAuth(next);
-      setAuthState(next);
       return null;
     }
   }, []);
 
   useEffect(() => {
-    const cached = readCachedAuth();
-    const isFresh =
-      cached &&
-      cached.verifiedAt &&
-      Date.now() - cached.verifiedAt < AUTH_CACHE_TTL_MS;
-    if (!isFresh) {
+    // Always verify session in background on mount so expired cookies/tokens never leave stale cached profiles
+    refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
       refreshSession();
-    }
+    };
+    window.addEventListener('mu:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('mu:unauthorized', onUnauthorized);
   }, [refreshSession]);
 
   const loginStudent = useCallback(async (murId) => {
@@ -110,6 +123,10 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify({ murId }),
     });
+    if (data?.sessionToken) {
+      setStoredSessionToken(data.sessionToken);
+    }
+    clearAllPortalCaches();
     const next = {
       loading: false,
       authenticated: true,
@@ -127,6 +144,10 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify({ loginId, password }),
     });
+    if (data?.accessToken) {
+      setStoredSessionToken(data.accessToken);
+    }
+    clearAllPortalCaches();
     const next = {
       loading: false,
       authenticated: true,
@@ -142,15 +163,11 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore network errors during logout
     } finally {
-      try {
-        sessionStorage.removeItem(AUTH_CACHE_KEY);
-        Object.keys(sessionStorage)
-          .filter((k) => k.startsWith('mu_student_dash_'))
-          .forEach((k) => sessionStorage.removeItem(k));
-      } catch {
-        // Ignore storage errors
-      }
+      clearStoredSessionToken();
+      clearAllPortalCaches();
       setAuthState({
         loading: false,
         authenticated: false,

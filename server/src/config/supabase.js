@@ -15,6 +15,34 @@ function getMockClient() {
 let realAdmin = null;
 let realAnon = null;
 
+async function probeSupabaseConnection(client, timeoutMs = 8000) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const probe = await client
+        .from('system_bootstrap_state')
+        .select('id')
+        .limit(1)
+        .abortSignal(controller.signal);
+
+      const msg = String(probe.error?.message || '');
+      if (probe.error && msg.includes('AbortError') && attempt === 0) {
+        continue;
+      }
+      return probe;
+    } catch (err) {
+      if (err?.name === 'AbortError' && attempt === 0) {
+        continue;
+      }
+      return { error: err };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { error: new Error('Supabase connection probe timed out') };
+}
+
 if (isSupabaseConfigured) {
   try {
     if (!/^https?:\/\//i.test(env.supabaseUrl)) {
@@ -33,34 +61,28 @@ if (isSupabaseConfigured) {
       },
     });
 
-    // Probe connectivity with a short timeout; fall back to seeded in-memory DB if unreachable
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
-    const probe = await realAdmin
-      .from('system_bootstrap_state')
-      .select('id')
-      .limit(1)
-      .abortSignal(controller.signal);
-    clearTimeout(timer);
+    // Probe connectivity with generous cold-start timeout; fall back to seeded in-memory DB if unreachable
+    const probe = await probeSupabaseConnection(realAdmin, 8000);
 
     if (probe.error) {
       const msg = String(probe.error.message || '');
       if (
         msg.includes('fetch failed') ||
         msg.includes('AbortError') ||
+        msg.includes('timed out') ||
         msg.includes('ENOTFOUND') ||
         msg.includes('ECONNREFUSED') ||
         probe.error.code === 'PGRST205'
       ) {
-        console.warn(
-          `[Mewar Notes Portal] Supabase unavailable (${msg || probe.error.code}) — using seeded in-memory database.`
+        console.info(
+          '[Mewar Notes Portal] Supabase unreachable or schema not initialized — using seeded in-memory database.'
         );
         useMock = true;
       }
     }
   } catch (err) {
-    console.warn(
-      `[Mewar Notes Portal] Supabase initialization failed (${err?.message || err}) — using seeded in-memory database.`
+    console.info(
+      `[Mewar Notes Portal] Supabase initialization skipped (${err?.message || 'unavailable'}) — using seeded in-memory database.`
     );
     useMock = true;
   }

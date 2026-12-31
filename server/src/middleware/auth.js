@@ -62,6 +62,19 @@ export function parseCookieHeader(cookieHeader = '') {
   return out;
 }
 
+function extractQueryToken(req) {
+  try {
+    const rawUrl = String(req?.url || '');
+    const qIndex = rawUrl.indexOf('?');
+    if (qIndex < 0) return null;
+    const params = new URLSearchParams(rawUrl.slice(qIndex + 1));
+    const tok = params.get('token');
+    return tok ? tok.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Verifies the staff Supabase Auth JWT (with automatic refresh token rotation)
  * and loads the authoritative role & status from public.staff_profiles.
@@ -71,15 +84,21 @@ export async function resolveStaffSession(req, res) {
   const bearer = req.headers?.authorization?.startsWith('Bearer ')
     ? req.headers.authorization.slice(7).trim()
     : null;
-  let accessToken = cookies[COOKIE_NAMES.staffAccess] || bearer || null;
+  const queryToken = extractQueryToken(req);
+  const candidates = Array.from(
+    new Set([bearer, cookies[COOKIE_NAMES.staffAccess], queryToken].filter(Boolean))
+  );
   const refreshToken = cookies[COOKIE_NAMES.staffRefresh] || null;
 
+  let accessToken = null;
   let authUser = null;
 
-  if (accessToken) {
-    const { data, error } = await supabaseAdmin.auth.getUser(accessToken);
+  for (const candidate of candidates) {
+    const { data, error } = await supabaseAdmin.auth.getUser(candidate);
     if (!error && data?.user) {
+      accessToken = candidate;
       authUser = data.user;
+      break;
     }
   }
 
@@ -120,25 +139,42 @@ export async function resolveStaffSession(req, res) {
 }
 
 /**
- * Verifies the signed HttpOnly student session cookie against public.students.
+ * Verifies the signed student session token (cookie, Bearer header, or WS query)
+ * against public.students.
  */
 export async function resolveStudentSession(req) {
   const cookies = req.cookies || parseCookieHeader(req.headers?.cookie);
-  const token = cookies[COOKIE_NAMES.studentSession];
-  if (!token) return null;
+  const bearer = req.headers?.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : null;
+  const queryToken = extractQueryToken(req);
+  const candidates = Array.from(
+    new Set([bearer, cookies[COOKIE_NAMES.studentSession], queryToken].filter(Boolean))
+  );
+  if (candidates.length === 0) return null;
+
+  let verifiedPayload = null;
+  for (const token of candidates) {
+    try {
+      const payload = jwt.verify(token, env.studentSessionSecret);
+      if (payload && payload.type === 'student' && payload.sub) {
+        verifiedPayload = payload;
+        break;
+      }
+    } catch {
+      // Try next token candidate
+    }
+  }
+
+  if (!verifiedPayload) return null;
 
   try {
-    const payload = jwt.verify(token, env.studentSessionSecret);
-    if (!payload || payload.type !== 'student' || !payload.sub) {
-      return null;
-    }
-
     const { data: student, error } = await supabaseAdmin
       .from('students')
       .select(
         'id, mur_id, roll_no, full_name, course_branch_sem_year, department_code, room_no, status'
       )
-      .eq('id', payload.sub)
+      .eq('id', verifiedPayload.sub)
       .eq('status', 'active')
       .maybeSingle();
 

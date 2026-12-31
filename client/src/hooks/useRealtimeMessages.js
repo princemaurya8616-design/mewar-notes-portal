@@ -1,9 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUploadManager } from '../context/UploadContext.jsx';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
-import { isImageFileLike, prepareFileForUpload } from '../utils/fileUpload.js';
+import {
+  isImageFileLike,
+  prepareFileForUpload,
+  xhrUploadWithProgress,
+} from '../utils/fileUpload.js';
 
 const CHAT_CACHE_KEY = 'mu_realtime_channel_v1';
+const SEEN_TS_PREFIX = 'mu_notif_seen_v2_';
+
+function readSeenTs(actor) {
+  if (!actor?.id) return 0;
+  try {
+    const raw = localStorage.getItem(
+      `${SEEN_TS_PREFIX}${actor.userType || 'user'}_${actor.id}`
+    );
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSeenTs(actor, ts) {
+  if (!actor?.id || !Number.isFinite(ts)) return;
+  try {
+    localStorage.setItem(
+      `${SEEN_TS_PREFIX}${actor.userType || 'user'}_${actor.id}`,
+      String(ts)
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function readChatCache() {
   try {
@@ -110,6 +141,7 @@ async function postMessageWithRetry(requestInit) {
 }
 
 export function useRealtimeMessages() {
+  const { startUploadTask } = useUploadManager();
   const initialCache = readChatCache();
   const [actor, setActor] = useState(() => initialCache?.actor || null);
   const [canPost, setCanPost] = useState(() => Boolean(initialCache?.canPost));
@@ -124,14 +156,23 @@ export function useRealtimeMessages() {
   const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState('');
   const [wsStatus, setWsStatus] = useState('connecting');
+  const [lastSeenTs, setLastSeenTs] = useState(() => readSeenTs(initialCache?.actor));
 
   const mountedRef = useRef(true);
   const actorRef = useRef(actor);
   const noticesRef = useRef(notices);
+  const messagesRef = useRef(messages);
   const capsRef = useRef({ canPost, canSendNotice, canSendEmergency });
+  const reportedSeenRef = useRef(new Set());
   actorRef.current = actor;
   noticesRef.current = notices;
+  messagesRef.current = messages;
   capsRef.current = { canPost, canSendNotice, canSendEmergency };
+
+  useEffect(() => {
+    if (!actor?.id) return;
+    setLastSeenTs((prev) => Math.max(prev, readSeenTs(actor)));
+  }, [actor?.id, actor?.userType]);
 
   const refresh = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -223,6 +264,21 @@ export function useRealtimeMessages() {
           });
           return;
         }
+        if (payload.type === 'messages_seen' && payload.counts) {
+          setMessages((prev) => {
+            let changed = false;
+            const next = prev.map((m) => {
+              const updatedCount = payload.counts[m.id];
+              if (typeof updatedCount === 'number' && updatedCount !== m.seen_count) {
+                changed = true;
+                return { ...m, seen_count: updatedCount };
+              }
+              return m;
+            });
+            return changed ? next : prev;
+          });
+          return;
+        }
         if (payload.type === 'notice_created' && payload.notice) {
           setNotices((prev) => {
             const next = mergeByIdSorted(prev, payload.notice, 'created_at', false);
@@ -281,24 +337,26 @@ export function useRealtimeMessages() {
       try {
         let res;
         if (file) {
-          const preparedFile = await prepareFileForUpload(file);
-
-          const formData = new FormData();
-          formData.append('body', body.trim());
-          formData.append('linkUrl', linkUrl.trim());
-          formData.append('messageType', messageType);
-          if (departmentCode) {
-            formData.append('departmentCode', departmentCode);
-          }
-          formData.append(
-            'file',
-            preparedFile,
-            preparedFile?.name || file?.name || 'attachment'
-          );
-
-          res = await postMessageWithRetry({
-            method: 'POST',
-            body: formData,
+          res = await startUploadTask({
+            label: `Sending ${file.name || 'attachment'}`,
+            kind: 'message',
+            file,
+            execute: async ({ preparedFile, onProgress }) => {
+              const readyFile = preparedFile || (await prepareFileForUpload(file));
+              const formData = new FormData();
+              formData.append('body', body.trim());
+              formData.append('linkUrl', linkUrl.trim());
+              formData.append('messageType', messageType);
+              if (departmentCode) {
+                formData.append('departmentCode', departmentCode);
+              }
+              formData.append(
+                'file',
+                readyFile,
+                readyFile?.name || file?.name || 'attachment'
+              );
+              return xhrUploadWithProgress('/messages', formData, { onProgress });
+            },
           });
         } else {
           res = await postMessageWithRetry({
@@ -361,6 +419,105 @@ export function useRealtimeMessages() {
     setNotices((prev) => prev.filter((n) => n.id !== id));
   }, []);
 
+  const markAllSeen = useCallback(() => {
+    const currentActor = actorRef.current;
+    if (!currentActor?.id) return;
+    let latestTs = Date.now();
+    for (const m of messagesRef.current || []) {
+      const ts = new Date(m.created_at).getTime();
+      if (Number.isFinite(ts) && ts > latestTs) latestTs = ts;
+    }
+    for (const n of noticesRef.current || []) {
+      const ts = new Date(n.created_at).getTime();
+      if (Number.isFinite(ts) && ts > latestTs) latestTs = ts;
+    }
+    setLastSeenTs((prev) => {
+      const next = Math.max(prev, latestTs);
+      writeSeenTs(currentActor, next);
+      return next;
+    });
+  }, []);
+
+  const markMessagesSeen = useCallback(async (messageIds = []) => {
+    const currentActor = actorRef.current;
+    if (!currentActor?.id || !Array.isArray(messageIds) || messageIds.length === 0) {
+      return;
+    }
+
+    const pending = [];
+    for (const id of messageIds) {
+      if (typeof id !== 'string' || id.startsWith('opt-')) continue;
+      if (reportedSeenRef.current.has(id)) continue;
+      reportedSeenRef.current.add(id);
+      pending.push(id);
+    }
+
+    if (pending.length === 0) return;
+
+    try {
+      const res = await apiRequest('/messages/seen', {
+        method: 'POST',
+        body: JSON.stringify({ messageIds: pending }),
+      });
+      if (!mountedRef.current || !res?.counts) return;
+      setMessages((prev) => {
+        let changed = false;
+        const next = prev.map((m) => {
+          const updatedCount = res.counts[m.id];
+          if (typeof updatedCount === 'number' && updatedCount !== m.seen_count) {
+            changed = true;
+            return { ...m, seen_count: updatedCount };
+          }
+          return m;
+        });
+        return changed ? next : prev;
+      });
+    } catch {
+      // Allow retry if transient error
+      for (const id of pending) {
+        reportedSeenRef.current.delete(id);
+      }
+    }
+  }, []);
+
+  const unreadCount = useMemo(() => {
+    if (!actor?.id) return 0;
+    const nowMs = Date.now();
+    let total = 0;
+
+    for (const msg of messages || []) {
+      if (msg._optimistic) continue;
+      if (
+        actor.userType === 'staff' &&
+        msg.sender_staff_id &&
+        msg.sender_staff_id === actor.id
+      ) {
+        continue;
+      }
+      const ts = new Date(msg.created_at).getTime();
+      if (Number.isFinite(ts) && ts > lastSeenTs) {
+        total += 1;
+      }
+    }
+
+    for (const n of notices || []) {
+      if (n.expires_at && new Date(n.expires_at).getTime() <= nowMs) continue;
+      if (
+        actor.userType === 'staff' &&
+        n.created_by &&
+        n.created_by === actor.id
+      ) {
+        continue;
+      }
+      const ts = new Date(n.created_at).getTime();
+      if (Number.isFinite(ts) && ts > lastSeenTs) {
+        total += 1;
+      }
+    }
+
+    return total;
+  }, [actor, messages, notices, lastSeenTs]);
+
   return {
     actor,
     canPost,
@@ -371,10 +528,13 @@ export function useRealtimeMessages() {
     loading,
     error,
     wsStatus,
+    unreadCount,
     refresh,
     sendMessage,
     deleteMessage,
     mergeNotice,
     removeNotice,
+    markAllSeen,
+    markMessagesSeen,
   };
 }

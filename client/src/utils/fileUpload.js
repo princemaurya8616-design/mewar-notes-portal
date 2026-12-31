@@ -1,4 +1,4 @@
-import { apiRequest } from '../services/api.js';
+import { getStoredSessionToken } from '../services/api.js';
 
 const COMPRESSIBLE_IMAGE_TYPES = new Set([
   'image/jpeg',
@@ -33,14 +33,15 @@ function normalizeImageMime(file) {
 
 /**
  * Clones a File into an in-memory File object so Android/iOS content:// URIs
- * never trigger net::ERR_UPLOAD_FILE_CHANGED ("Failed to fetch") during FormData POST.
+ * never trigger net::ERR_UPLOAD_FILE_CHANGED ("Failed to fetch") during upload,
+ * even if the user switches tabs or closes a modal mid-upload.
  */
 export async function cloneFileToMemory(file, fallbackMime = '') {
   if (!file) return file;
   if (file._inMemoryPrepared) return file;
   try {
-    // Files up to 15 MB are safely buffered into RAM for rock-solid mobile uploads
-    if (file.size <= 15 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
+    // Buffer up to 25 MB (full server limit) into memory immediately on file pick
+    if (file.size <= 25 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
       const buf = await file.arrayBuffer();
       const cloned = new File([buf], file.name || 'attachment', {
         type: fallbackMime || file.type || 'application/octet-stream',
@@ -90,8 +91,8 @@ async function decodeImageSource(file) {
 }
 
 /**
- * Fast client-side image compression + in-memory buffering (~30ms) so mobile
- * camera photos upload near-instantly and never fail with ERR_UPLOAD_FILE_CHANGED.
+ * Fast client-side image compression + in-memory buffering so mobile camera
+ * photos upload quickly and never fail with ERR_UPLOAD_FILE_CHANGED.
  */
 export async function optimizeImageForUpload(
   file,
@@ -111,7 +112,6 @@ export async function optimizeImageForUpload(
     COMPRESSIBLE_IMAGE_TYPES.has(safeMime) ||
     /\.(png|jpe?g|webp|bmp|heic|heif)$/i.test(file.name || '');
 
-  // Small images (< 220 KB) only need memory buffering — zero re-encoding overhead
   if (!canCompress || file.size <= 220 * 1024) {
     return cloneFileToMemory(file, safeMime);
   }
@@ -169,10 +169,95 @@ export async function prepareFileForUpload(file) {
   return cloneFileToMemory(file);
 }
 
+function sendFormDataOnce(endpoint, formData, { method = 'POST', onProgress, timeoutMs = 300000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const url = endpoint.startsWith('/api/') ? endpoint : `/api${endpoint}`;
+    xhr.open(method, url, true);
+    xhr.withCredentials = true;
+    xhr.timeout = timeoutMs;
+
+    const token = getStoredSessionToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    if (xhr.upload && typeof onProgress === 'function') {
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(99, Math.max(1, Math.round((evt.loaded / evt.total) * 100)));
+          onProgress(pct);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(100);
+        resolve(data);
+        return;
+      }
+
+      if (xhr.status === 401 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mu:unauthorized', { detail: { path: endpoint } }));
+      }
+
+      const error = new Error(
+        data?.error || `Upload failed with status ${xhr.status || 'network error'}`
+      );
+      error.status = xhr.status;
+      error.data = data;
+      reject(error);
+    };
+
+    xhr.onerror = () => {
+      const err = new Error('Network connection interrupted during upload.');
+      err.isTransient = true;
+      reject(err);
+    };
+
+    xhr.ontimeout = () => {
+      const err = new Error('Upload timed out. Please check your internet connection.');
+      err.isTransient = true;
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      const err = new Error('Upload was cancelled.');
+      reject(err);
+    };
+
+    xhr.send(formData);
+  });
+}
+
+export async function xhrUploadWithProgress(
+  endpoint,
+  formData,
+  { method = 'POST', onProgress, timeoutMs = 300000 } = {}
+) {
+  try {
+    return await sendFormDataOnce(endpoint, formData, { method, onProgress, timeoutMs });
+  } catch (err) {
+    if (err?.isTransient) {
+      await new Promise((r) => setTimeout(r, 450));
+      return sendFormDataOnce(endpoint, formData, { method, onProgress, timeoutMs });
+    }
+    throw err;
+  }
+}
+
 /**
- * Same-origin multipart file upload (eliminates cross-origin storage CORS failures).
+ * Same-origin multipart file upload with live progress and transient retry.
  */
-export async function uploadFileDirect(endpoint, file, extraFields = {}) {
+export async function uploadFileDirect(endpoint, file, extraFields = {}, options = {}) {
   const prepared = await prepareFileForUpload(file);
   const formData = new FormData();
   for (const [key, val] of Object.entries(extraFields)) {
@@ -181,8 +266,5 @@ export async function uploadFileDirect(endpoint, file, extraFields = {}) {
     }
   }
   formData.append('file', prepared, prepared?.name || 'attachment');
-  return apiRequest(endpoint, {
-    method: 'POST',
-    body: formData,
-  });
+  return xhrUploadWithProgress(endpoint, formData, options);
 }

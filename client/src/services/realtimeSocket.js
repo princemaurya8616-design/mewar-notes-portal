@@ -112,7 +112,18 @@ function ensureSocketConnected() {
   }
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/ws/messages`;
+  let token = '';
+  try {
+    token =
+      sessionStorage.getItem('mu_session_token_v1') ||
+      localStorage.getItem('mu_session_token_v1') ||
+      '';
+  } catch {
+    token = '';
+  }
+  const wsUrl = token
+    ? `${protocol}//${window.location.host}/ws/messages?token=${encodeURIComponent(token)}`
+    : `${protocol}//${window.location.host}/ws/messages`;
 
   try {
     notifyStatus(reconnectAttempts > 0 ? 'reconnecting' : 'connecting');

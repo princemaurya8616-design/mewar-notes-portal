@@ -365,6 +365,8 @@ function NotificationChatBoardInner({
     deleteMessage,
     mergeNotice,
     removeNotice,
+    markAllSeen,
+    markMessagesSeen,
   } = realtime;
 
   const resolvedMode = mode || (canPost ? 'home' : 'student');
@@ -389,19 +391,22 @@ function NotificationChatBoardInner({
   const [searchingSkeleton, setSearchingSkeleton] = useState(false);
   const [noticesExpanded, setNoticesExpanded] = useState(false);
 
-  // HOD Notice Modal state
+  // HOD / Chief Admin Notice Modal state
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
   const [noticeTitle, setNoticeTitle] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
   const [noticeAudience, setNoticeAudience] = useState('both');
+  const [noticeTargetDept, setNoticeTargetDept] = useState('');
   const [noticeIsEmergency, setNoticeIsEmergency] = useState(false);
   const [noticeHours, setNoticeHours] = useState('24');
   const [publishingNotice, setPublishingNotice] = useState(false);
   const [noticeError, setNoticeError] = useState('');
+  const [noticeSuccessText, setNoticeSuccessText] = useState('');
 
   const imageInputRef = useRef(null);
   const fileInputRef = useRef(null);
   const searchInputRef = useRef(null);
+  const streamRef = useRef(null);
 
   useEffect(() => {
     if (!chatSearch.trim()) {
@@ -459,8 +464,12 @@ function NotificationChatBoardInner({
 
   const filteredNotices = useMemo(() => {
     const q = chatSearch.trim().toLowerCase();
-    if (!q) return notices;
-    return notices.filter(
+    const now = Date.now();
+    const active = (notices || []).filter(
+      (n) => !n.expires_at || new Date(n.expires_at).getTime() > now
+    );
+    if (!q) return active;
+    return active.filter(
       (n) =>
         (n.title || '').toLowerCase().includes(q) ||
         (n.message || '').toLowerCase().includes(q) ||
@@ -549,29 +558,39 @@ function NotificationChatBoardInner({
   const handleDraftDepartmentNotice = async (e) => {
     e.preventDefault();
     setNoticeError('');
+    setNoticeSuccessText('');
     setPublishingNotice(true);
     try {
-      const res = await apiRequest('/hod/notices', {
+      const isChiefAdmin = actor?.role === 'chief_admin';
+      const endpoint = isChiefAdmin ? '/chief-admin/notices' : '/hod/notices';
+      const payload = {
+        title: noticeTitle,
+        message: noticeMsg,
+        audience: noticeAudience,
+        isEmergency: noticeIsEmergency,
+        durationHours: Number(noticeHours),
+      };
+      if (isChiefAdmin && noticeTargetDept) {
+        payload.departmentCode = noticeTargetDept;
+      }
+
+      const res = await apiRequest(endpoint, {
         method: 'POST',
-        body: JSON.stringify({
-          title: noticeTitle,
-          message: noticeMsg,
-          audience: noticeAudience,
-          isEmergency: noticeIsEmergency,
-          durationHours: Number(noticeHours),
-        }),
+        body: JSON.stringify(payload),
       });
       if (res?.notice) {
         mergeNotice(res.notice);
       }
       setNoticeTitle('');
       setNoticeMsg('');
+      setNoticeTargetDept('');
       setNoticeIsEmergency(false);
       setNoticeAudience('both');
       setNoticeModalOpen(false);
+      setNoticeSuccessText('Timed notice published live!');
       onNoticesChanged?.();
     } catch (err) {
-      setNoticeError(err.message || 'Failed to publish department notice.');
+      setNoticeError(err.message || 'Failed to publish notice.');
     } finally {
       setPublishingNotice(false);
     }
@@ -580,7 +599,11 @@ function NotificationChatBoardInner({
   const handleDeleteDeptNotice = async (noticeId) => {
     setActionError('');
     try {
-      await apiRequest(`/hod/notices/${noticeId}`, { method: 'DELETE' });
+      const endpoint =
+        actor?.role === 'chief_admin'
+          ? `/chief-admin/notices/${noticeId}`
+          : `/hod/notices/${noticeId}`;
+      await apiRequest(endpoint, { method: 'DELETE' });
       removeNotice(noticeId);
       onNoticesChanged?.();
     } catch (err) {
@@ -603,29 +626,22 @@ function NotificationChatBoardInner({
     return false;
   };
 
-  const channelTitle = isStaffChatMode
-    ? departmentName
-      ? `${departmentName} (${activeDeptCode}) • Chat`
-      : activeDeptCode
-        ? `${activeDeptCode} Department • Chat`
-        : 'Official Broadcast Chat'
-    : departmentName
-      ? `${departmentName} (${activeDeptCode})`
-      : activeDeptCode
-        ? `${activeDeptCode} Department Channel`
-        : 'Mewar University Official Channel';
+  const canManageNotice =
+    canDraftDepartmentNotice ||
+    actor?.role === 'hod' ||
+    actor?.role === 'chief_admin';
 
-  const channelSubtitle = isStaffChatMode
-    ? 'Live team & faculty messages (sent and received)'
-    : canPost
-      ? 'Official announcements, photos, study files & links'
-      : 'Official faculty, HOD & admin broadcast channel';
-
-  const channelScopeLabel = departmentName
+  const channelTitle = departmentName
     ? `${departmentName} (${activeDeptCode})`
     : activeDeptCode
       ? `${activeDeptCode} Department`
-      : 'All University Departments';
+      : 'Mewar University Official';
+
+  const channelSubtitle = isStudentFeedMode
+    ? 'only teachers & admins can send messages'
+    : isStaffChatMode
+      ? 'official faculty, HOD & admin chat'
+      : 'Official notices & department board';
 
   const hasEmergencyNotice = filteredNotices.some((n) => n.is_emergency);
 
@@ -638,6 +654,24 @@ function NotificationChatBoardInner({
     });
   };
 
+  useEffect(() => {
+    if (!isStaffChatMode && !isStudentFeedMode) return;
+    const el = streamRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [filteredMessages.length, isStaffChatMode, isStudentFeedMode]);
+
+  useEffect(() => {
+    if (!isStaffChatMode && !isStudentFeedMode) return;
+    markAllSeen?.();
+    const ids = (messages || [])
+      .filter((m) => m?.id && !m._optimistic)
+      .map((m) => m.id);
+    if (ids.length > 0) {
+      markMessagesSeen?.(ids);
+    }
+  }, [isStaffChatMode, isStudentFeedMode, messages, notices, markAllSeen, markMessagesSeen]);
+
   const renderMessageStream = () => {
     if ((loading && messages.length === 0) || searchingSkeleton) {
       return <BroadcastFeedSkeleton />;
@@ -645,28 +679,30 @@ function NotificationChatBoardInner({
 
     if (filteredMessages.length === 0) {
       return (
-        <div className="mu-feed-empty-card">
-          <span className="mu-feed-empty-icon">
-            <Megaphone size={22} strokeWidth={1.8} />
-          </span>
-          <h4>
-            {chatSearch.trim()
-              ? `No broadcasts matching "${chatSearch.trim()}"`
-              : 'No announcements in this channel yet'}
-          </h4>
-          <p>
-            {chatSearch.trim()
-              ? 'Try a different keyword or clear your search filter.'
-              : canPost
-                ? 'Compose a message on Home to share updates, photos, study files, or links.'
-                : 'Official updates, study files, photos & links from your faculty, HOD & admin will appear here.'}
-          </p>
+        <div className="mu-wa-canvas is-empty" ref={streamRef}>
+          <div className="mu-feed-empty-card">
+            <span className="mu-feed-empty-icon">
+              <Megaphone size={22} strokeWidth={1.8} />
+            </span>
+            <h4>
+              {chatSearch.trim()
+                ? `No broadcasts matching "${chatSearch.trim()}"`
+                : 'No announcements in this channel yet'}
+            </h4>
+            <p>
+              {chatSearch.trim()
+                ? 'Try a different keyword or clear your search filter.'
+                : canPost
+                  ? 'Send a message below or post an update from Home to appear here live.'
+                  : 'Official updates, study files, photos & links from your faculty, HOD & admin will appear here.'}
+            </p>
+          </div>
         </div>
       );
     }
 
     return (
-      <div className="mu-wa-canvas">
+      <div className="mu-wa-canvas" ref={streamRef}>
         {groupedMessages.map((group) => (
           <div key={group.label} className="mu-wa-day-group">
             <div className="mu-wa-date-sep">
@@ -707,7 +743,7 @@ function NotificationChatBoardInner({
                   >
                     <header className="mu-wa-bubble-head">
                       <div className="mu-wa-sender-wrap">
-                        {!isOwn && (
+                        {!isOwn && isStaffChatMode && (
                           <span
                             className={`mu-wa-avatar ${getRoleColorClass(
                               msg.sender_role
@@ -821,6 +857,17 @@ function NotificationChatBoardInner({
                     )}
 
                     <footer className="mu-wa-bubble-foot">
+                      {!msg._optimistic && (isOwn || Number(msg.seen_count) > 0) && (
+                        <span
+                          className="mu-wa-seen-pill"
+                          title={`Viewed by ${Number(msg.seen_count) || 0} ${
+                            Number(msg.seen_count) === 1 ? 'person' : 'people'
+                          }`}
+                        >
+                          <Eye size={11} />
+                          <span>{Number(msg.seen_count) || 0}</span>
+                        </span>
+                      )}
                       <span className="mu-wa-time">
                         {msg._optimistic
                           ? 'Sending...'
@@ -842,6 +889,480 @@ function NotificationChatBoardInner({
       </div>
     );
   };
+
+  const canDeleteNoticeItem = (n) => {
+    if (actor?.role === 'chief_admin') return true;
+    if (actor?.role === 'hod') {
+      return Boolean(n.department_code && n.department_code === activeDeptCode);
+    }
+    return false;
+  };
+
+  const renderNoticeDraftFields = (idPrefix = 'home') => (
+    <>
+      <div className="mu-field">
+        <span className="mu-label">Notice Priority Type</span>
+        <div className="mu-notice-type-grid">
+          <button
+            type="button"
+            className={`mu-type-pill ${!noticeIsEmergency ? 'active' : ''}`}
+            onClick={() => setNoticeIsEmergency(false)}
+          >
+            <Megaphone size={15} />
+            Normal Notice
+          </button>
+          <button
+            type="button"
+            className={`mu-type-pill is-emergency ${
+              noticeIsEmergency ? 'active' : ''
+            }`}
+            onClick={() => setNoticeIsEmergency(true)}
+          >
+            <AlertTriangle size={15} />
+            Emergency Alert
+          </button>
+        </div>
+      </div>
+
+      {actor?.role === 'chief_admin' && departments.length > 0 && (
+        <div className="mu-field">
+          <label className="mu-label" htmlFor={`${idPrefix}-notice-dept`}>
+            Target Department Scope
+          </label>
+          <select
+            id={`${idPrefix}-notice-dept`}
+            className="mu-select"
+            value={noticeTargetDept}
+            onChange={(e) => setNoticeTargetDept(e.target.value)}
+          >
+            <option value="">Campus-Wide (All Departments)</option>
+            {departments.map((d) => (
+              <option key={d.code} value={d.code}>
+                {d.code} — {d.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div className="mu-grid-2" style={{ gap: '0.75rem' }}>
+        <div className="mu-field">
+          <label className="mu-label" htmlFor={`${idPrefix}-notice-audience`}>
+            Target Audience (
+            {actor?.role === 'chief_admin'
+              ? noticeTargetDept || 'Campus-Wide'
+              : `${activeDeptCode} Only`}
+            )
+          </label>
+          <select
+            id={`${idPrefix}-notice-audience`}
+            className="mu-select"
+            value={noticeAudience}
+            onChange={(e) => setNoticeAudience(e.target.value)}
+          >
+            <option value="both">Both Teachers &amp; Students</option>
+            <option value="teachers_only">Teachers Only</option>
+          </select>
+        </div>
+
+        <div className="mu-field">
+          <label className="mu-label" htmlFor={`${idPrefix}-notice-duration`}>
+            Visible Timer Duration
+          </label>
+          <select
+            id={`${idPrefix}-notice-duration`}
+            className="mu-select"
+            value={noticeHours}
+            onChange={(e) => setNoticeHours(e.target.value)}
+          >
+            <option value="1">1 Hour</option>
+            <option value="6">6 Hours</option>
+            <option value="12">12 Hours</option>
+            <option value="24">24 Hours (1 Day)</option>
+            <option value="72">3 Days</option>
+            <option value="168">7 Days</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="mu-field">
+        <label className="mu-label" htmlFor={`${idPrefix}-notice-title`}>
+          Notice Title
+        </label>
+        <input
+          id={`${idPrefix}-notice-title`}
+          type="text"
+          className="mu-input"
+          placeholder={
+            noticeIsEmergency
+              ? 'e.g. Urgent Lab Timing / Exam Hall Change'
+              : 'e.g. Internal Assessment Schedule'
+          }
+          value={noticeTitle}
+          onChange={(e) => setNoticeTitle(e.target.value)}
+          required
+        />
+      </div>
+
+      <div className="mu-field">
+        <label className="mu-label" htmlFor={`${idPrefix}-notice-msg`}>
+          Notice Message
+        </label>
+        <textarea
+          id={`${idPrefix}-notice-msg`}
+          rows={3}
+          className="mu-textarea"
+          placeholder={`Write official ${
+            actor?.role === 'chief_admin'
+              ? noticeTargetDept || 'campus-wide'
+              : `${activeDeptCode} department`
+          } announcement...`}
+          value={noticeMsg}
+          onChange={(e) => setNoticeMsg(e.target.value)}
+          required
+        />
+      </div>
+
+      <button
+        type="submit"
+        className={`mu-btn mu-btn-full ${
+          noticeIsEmergency ? 'mu-btn-danger' : 'mu-btn-primary'
+        }`}
+        disabled={publishingNotice}
+      >
+        {publishingNotice
+          ? 'Publishing...'
+          : noticeIsEmergency
+            ? 'Publish Emergency Alert'
+            : 'Publish Timed Notice'}
+      </button>
+    </>
+  );
+
+  const renderActiveNoticesStrip = () => (
+    <section
+      className={`mu-feed-notice-card mu-feed-notice-bar ${
+        hasEmergencyNotice ? 'is-emergency' : ''
+      } ${filteredNotices.length === 0 ? 'is-empty' : ''}`}
+    >
+      <div className="mu-feed-notice-row">
+        <div className="mu-feed-notice-summary">
+          {hasEmergencyNotice ? (
+            <AlertTriangle size={15} className="mu-feed-notice-ico" />
+          ) : (
+            <Megaphone size={15} className="mu-feed-notice-ico" />
+          )}
+          <span className="mu-feed-notice-inline-text">
+            {filteredNotices.length === 0 ? (
+              'No Active Notices right now'
+            ) : (
+              <>
+                <strong>
+                  {filteredNotices.length} Active Notice
+                  {filteredNotices.length === 1 ? '' : 's'}
+                </strong>
+                {' • '}
+                <span>{filteredNotices[0]?.title || 'Official Circular'}</span>
+                {filteredNotices.length > 1 && (
+                  <span className="mu-feed-notice-more">
+                    {' '}
+                    (+{filteredNotices.length - 1} more)
+                  </span>
+                )}
+              </>
+            )}
+          </span>
+        </div>
+
+        <div className="mu-feed-notice-bar-actions">
+          {filteredNotices.length > 0 && (
+            <button
+              type="button"
+              className="mu-feed-notice-toggle-btn"
+              onClick={() => setNoticesExpanded((v) => !v)}
+              aria-expanded={noticesExpanded}
+            >
+              <span>{noticesExpanded ? 'Hide' : 'View'}</span>
+              {noticesExpanded ? (
+                <ChevronUp size={13} />
+              ) : (
+                <ChevronDown size={13} />
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {filteredNotices.length > 0 && noticesExpanded && (
+        <div className="mu-feed-notice-drawer">
+          <NoticeBanner
+            notices={filteredNotices}
+            onDeleteNotice={canManageNotice ? handleDeleteDeptNotice : undefined}
+            canDeletePredicate={canDeleteNoticeItem}
+          />
+        </div>
+      )}
+    </section>
+  );
+
+  const renderHomeTopNoticesAndDrop = () => (
+    <div className="mu-home-top-stack">
+      {/* 1. Active / Received Notices Box — Always Visible at Top for Teacher, HOD & Chief Admin */}
+      <section
+        className={`mu-home-received-notices ${
+          hasEmergencyNotice ? 'is-emergency' : ''
+        }`}
+        aria-label="Official Notices Board"
+      >
+        <div className="mu-home-notices-head">
+          <div className="mu-feed-rail-title">
+            {hasEmergencyNotice ? (
+              <AlertTriangle size={17} />
+            ) : (
+              <Megaphone size={17} />
+            )}
+            <span>
+              Official Notices Received ({filteredNotices.length})
+            </span>
+          </div>
+          <span className="mu-badge">
+            {actor?.role === 'chief_admin'
+              ? 'Campus & Dept'
+              : `${activeDeptCode || 'Dept'} + Admin`}
+          </span>
+        </div>
+
+        {filteredNotices.length === 0 ? (
+          <p className="mu-home-notices-empty">
+            No active notice received right now. Notices from Chief Admin or HOD appear here live.
+          </p>
+        ) : (
+          <div className="mu-home-notices-scroll">
+            <NoticeBanner
+              notices={filteredNotices}
+              onDeleteNotice={canManageNotice ? handleDeleteDeptNotice : undefined}
+              canDeletePredicate={canDeleteNoticeItem}
+            />
+          </div>
+        )}
+      </section>
+
+      {/* 2. Inline Notice Drop / Draft Card directly on Home for HOD & Chief Admin */}
+      {canManageNotice && (
+        <section className="mu-home-notice-drop-card" aria-label="Drop Official Notice">
+          <div className="mu-home-notices-head">
+            <div className="mu-feed-rail-title">
+              <Megaphone size={17} />
+              <span>
+                {actor?.role === 'chief_admin'
+                  ? 'Drop / Draft Timed Notice'
+                  : `Drop / Draft ${activeDeptCode} Department Notice`}
+              </span>
+            </div>
+            <span className="mu-badge">Home Quick Notice</span>
+          </div>
+
+          {noticeError && (
+            <div className="mu-alert mu-alert-error" style={{ marginBottom: '0.75rem' }}>
+              <AlertCircle size={16} />
+              <span>{noticeError}</span>
+            </div>
+          )}
+
+          {noticeSuccessText && (
+            <div className="mu-alert mu-alert-success" style={{ marginBottom: '0.75rem' }}>
+              <CheckCheck size={16} />
+              <span>{noticeSuccessText}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleDraftDepartmentNotice}>
+            {renderNoticeDraftFields('home-inline')}
+          </form>
+        </section>
+      )}
+    </div>
+  );
+
+  const renderWhatsAppPillComposer = () => (
+    <form className="mu-wa-pill-dock" onSubmit={handleSendMessage}>
+      {actor?.role === 'chief_admin' && departments.length > 0 && (
+        <div className="mu-wa-dock-dept-row">
+          <label className="mu-feed-composer-target-label" htmlFor="mu-feed-dept-target-chat">
+            Send To
+          </label>
+          <select
+            id="mu-feed-dept-target-chat"
+            className="mu-select mu-feed-dept-select"
+            value={targetDept}
+            onChange={(e) => setTargetDept(e.target.value)}
+            aria-label="Target Department"
+          >
+            <option value="">All University Departments</option>
+            {departments.map((d) => (
+              <option key={d.code} value={d.code}>
+                {d.code} — {d.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {selectedFile && (
+        <div className="mu-feed-attach-preview">
+          {filePreviewUrl ? (
+            <img
+              src={filePreviewUrl}
+              alt={selectedFile.name}
+              className="mu-feed-attach-thumb"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <span className="mu-feed-attach-file-icon">
+              <Paperclip size={16} />
+            </span>
+          )}
+          <div className="mu-feed-attach-info">
+            <strong>{selectedFile.name}</strong>
+            <span>
+              {preparingFile
+                ? 'Optimizing attachment...'
+                : `${Math.max(1, Math.round(selectedFile.size / 1024))} KB • Ready`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="mu-feed-attach-clear"
+            onClick={() => setSelectedFile(null)}
+            aria-label="Remove attachment"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      {showLinkInput && (
+        <div className="mu-feed-link-bar">
+          <Link2 size={16} className="mu-feed-link-bar-icon" />
+          <input
+            type="url"
+            className="mu-input mu-feed-link-input"
+            placeholder="https://example.com/resource"
+            value={linkUrl}
+            onChange={(e) => setLinkUrl(e.target.value)}
+          />
+          <button
+            type="button"
+            className="mu-btn mu-btn-secondary mu-btn-sm"
+            onClick={() => {
+              setLinkUrl('');
+              setShowLinkInput(false);
+            }}
+            aria-label="Close link input"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      <div className="mu-wa-pill-composer-row">
+        <div className={`mu-wa-pill-input-box ${isEmergencyMsg ? 'is-emergency' : ''}`}>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handlePickFile(f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="*/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handlePickFile(f);
+              e.target.value = '';
+            }}
+          />
+
+          <input
+            type="text"
+            className="mu-wa-pill-text-input"
+            placeholder={
+              isEmergencyMsg
+                ? `Urgent message for ${targetDept || activeDeptCode || 'campus'}...`
+                : 'Send message'
+            }
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            maxLength={2000}
+            aria-label="Type message"
+          />
+
+          <div className="mu-wa-pill-inline-tools">
+            <button
+              type="button"
+              className={`mu-wa-inline-ico-btn ${showLinkInput ? 'is-active' : ''}`}
+              title="Add Link"
+              aria-label="Add Link"
+              onClick={() => setShowLinkInput((v) => !v)}
+            >
+              <Link2 size={17} />
+            </button>
+
+            <button
+              type="button"
+              className="mu-wa-inline-ico-btn"
+              title="Attach Document (PDF, DOCX, PPTX...)"
+              aria-label="Attach File"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Paperclip size={17} />
+            </button>
+
+            <button
+              type="button"
+              className="mu-wa-inline-ico-btn"
+              title="Attach Photo"
+              aria-label="Attach Photo"
+              onClick={() => imageInputRef.current?.click()}
+            >
+              <ImageIcon size={17} />
+            </button>
+
+            {canSendEmergency && (
+              <button
+                type="button"
+                className={`mu-wa-inline-ico-btn ${isEmergencyMsg ? 'is-emergency' : ''}`}
+                title="Toggle Emergency Alert"
+                aria-label="Toggle Emergency Alert"
+                onClick={() => setIsEmergencyMsg((v) => !v)}
+              >
+                <AlertTriangle size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          className={`mu-wa-circle-send-btn ${isEmergencyMsg ? 'is-emergency' : ''}`}
+          disabled={sending || preparingFile}
+          aria-label="Send message"
+          title={preparingFile ? 'Preparing attachment...' : 'Send message'}
+        >
+          <Send size={18} />
+        </button>
+      </div>
+    </form>
+  );
+
+
 
   return (
     <div
@@ -874,8 +1395,7 @@ function NotificationChatBoardInner({
           </div>
         </div>
 
-        {/* Staff Chat Mode keeps Search, Refresh & HOD Draft Notice; Home & Student remove Search/Refresh/Notice from banner */}
-        {isStaffChatMode && (
+        {(isStaffChatMode || isStudentFeedMode) && (
           <div className="mu-feed-banner-actions">
             <button
               type="button"
@@ -904,7 +1424,7 @@ function NotificationChatBoardInner({
               <RefreshCw size={16} />
             </button>
 
-            {canDraftDepartmentNotice && (
+            {isStaffChatMode && canManageNotice && (
               <button
                 type="button"
                 className="mu-feed-notice-cta"
@@ -921,8 +1441,8 @@ function NotificationChatBoardInner({
         )}
       </header>
 
-      {/* Expandable Search Strip (Staff Chat View Only) */}
-      {isStaffChatMode && searchOpen && (
+      {/* Expandable Search Strip (Student Feed & Staff Chat View) */}
+      {(isStaffChatMode || isStudentFeedMode) && searchOpen && (
         <div className="mu-feed-search-strip">
           <div className="mu-feed-search-box">
             <Search size={16} className="mu-feed-search-icon" />
@@ -967,322 +1487,35 @@ function NotificationChatBoardInner({
         </div>
       )}
 
-      {/* STAFF HOME VIEW: Simplified Compose Box + Channel Info (Department Only) — No Active Notices & No Message Feed */}
+      {/* STAFF HOME VIEW: Top Received Notices + Inline Notice Drop Only */}
       {isStaffHomeMode && (
         <div className="mu-feed-home-single">
-          <form className="mu-feed-composer-card" onSubmit={handleSendMessage}>
-            {actor?.role === 'chief_admin' && departments.length > 0 && (
-              <div className="mu-feed-composer-top">
-                <label className="mu-feed-composer-target-label" htmlFor="mu-feed-dept-target">
-                  Send To
-                </label>
-                <select
-                  id="mu-feed-dept-target"
-                  className="mu-select mu-feed-dept-select"
-                  value={targetDept}
-                  onChange={(e) => setTargetDept(e.target.value)}
-                  aria-label="Target Department"
-                >
-                  <option value="">All University Departments</option>
-                  {departments.map((d) => (
-                    <option key={d.code} value={d.code}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {selectedFile && (
-              <div className="mu-feed-attach-preview">
-                {filePreviewUrl ? (
-                  <img
-                    src={filePreviewUrl}
-                    alt={selectedFile.name}
-                    className="mu-feed-attach-thumb"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <span className="mu-feed-attach-file-icon">
-                    <Paperclip size={16} />
-                  </span>
-                )}
-                <div className="mu-feed-attach-info">
-                  <strong>{selectedFile.name}</strong>
-                  <span>
-                    {preparingFile
-                      ? 'Optimizing attachment...'
-                      : `${Math.max(1, Math.round(selectedFile.size / 1024))} KB • Ready`}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="mu-feed-attach-clear"
-                  onClick={() => setSelectedFile(null)}
-                  aria-label="Remove attachment"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            )}
-
-            {showLinkInput && (
-              <div className="mu-feed-link-bar">
-                <Link2 size={16} className="mu-feed-link-bar-icon" />
-                <input
-                  type="url"
-                  className="mu-input mu-feed-link-input"
-                  placeholder="https://example.com/resource"
-                  value={linkUrl}
-                  onChange={(e) => setLinkUrl(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="mu-btn mu-btn-secondary mu-btn-sm"
-                  onClick={() => {
-                    setLinkUrl('');
-                    setShowLinkInput(false);
-                  }}
-                  aria-label="Close link input"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            )}
-
-            <textarea
-              rows={3}
-              className="mu-feed-textarea"
-              placeholder={
-                isEmergencyMsg
-                  ? `Write EMERGENCY alert for ${
-                      targetDept || activeDeptCode || 'campus'
-                    }...`
-                  : `Share an official update, notice, or link with ${
-                      targetDept || activeDeptCode || 'all departments'
-                    }...`
-              }
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  submitBroadcast();
-                }
-              }}
-              maxLength={2000}
-            />
-
-            <div className="mu-feed-composer-footer">
-              <div className="mu-feed-composer-tools">
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handlePickFile(f);
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  className="mu-feed-tool-btn"
-                  title="Attach Image / Photo"
-                  aria-label="Attach Image"
-                  onClick={() => imageInputRef.current?.click()}
-                >
-                  <ImageIcon size={17} />
-                  <span>Photo</span>
-                </button>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="*/*"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handlePickFile(f);
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  className="mu-feed-tool-btn"
-                  title="Attach Document (PDF, DOCX, PPTX, ZIP...)"
-                  aria-label="Attach File"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Paperclip size={17} />
-                  <span>File</span>
-                </button>
-
-                <button
-                  type="button"
-                  className={`mu-feed-tool-btn ${showLinkInput ? 'is-active' : ''}`}
-                  title="Add External Link"
-                  aria-label="Add Link"
-                  onClick={() => setShowLinkInput((v) => !v)}
-                >
-                  <Link2 size={17} />
-                  <span>Link</span>
-                </button>
-
-                {canSendEmergency && (
-                  <button
-                    type="button"
-                    className={`mu-feed-tool-btn ${
-                      isEmergencyMsg ? 'is-emergency' : ''
-                    }`}
-                    title="Toggle Emergency Alert"
-                    aria-label="Toggle Emergency Alert"
-                    onClick={() => setIsEmergencyMsg((v) => !v)}
-                  >
-                    <AlertTriangle size={17} />
-                    <span>Urgent</span>
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="submit"
-                className={`mu-feed-send-btn ${isEmergencyMsg ? 'is-emergency' : ''}`}
-                disabled={sending || preparingFile}
-                aria-label="Send broadcast"
-                title={preparingFile ? 'Preparing attachment...' : 'Send Broadcast'}
-              >
-                <Send size={16} />
-                <span>{sending ? 'Sending...' : isEmergencyMsg ? 'Send Alert' : 'Publish'}</span>
-              </button>
-            </div>
-
-            {/* Channel Info Area: ONLY Department Name */}
-            <div className="mu-feed-channel-dept-only">
-              <span className="mu-feed-channel-dept-label">
-                <Info size={14} />
-                <span>Channel Info • Department:</span>
-              </span>
-              <strong className="mu-feed-channel-dept-val">{channelScopeLabel}</strong>
-            </div>
-          </form>
-
-          {justSentNotice && (
-            <div className="mu-alert mu-alert-success mu-feed-sent-confirm">
-              <CheckCheck size={17} />
-              <span>Message published live to the channel.</span>
-              {onOpenChatTab && (
-                <button
-                  type="button"
-                  className="mu-btn mu-btn-secondary mu-btn-xs"
-                  onClick={onOpenChatTab}
-                >
-                  View in Chat
-                </button>
-              )}
-            </div>
-          )}
+          {renderHomeTopNoticesAndDrop()}
         </div>
       )}
 
-      {/* STAFF DEDICATED CHAT VIEW: All Team & Own Messages */}
+      {/* STAFF DEDICATED CHAT VIEW: Full-Screen WhatsApp Layout in Mewar Theme + Pill Composer */}
       {isStaffChatMode && (
-        <div className="mu-feed-chat-only">
+        <div className="mu-wa-shell">
+          {renderActiveNoticesStrip()}
           {renderMessageStream()}
+          {canPost && renderWhatsAppPillComposer()}
         </div>
       )}
 
-      {/* STUDENT VIEW-ONLY WHATSAPP-STYLE CHANNEL */}
+      {/* STUDENT VIEW-ONLY WHATSAPP-STYLE CHANNEL (Exact Same Layout, NO Bottom Send Bar) */}
       {isStudentFeedMode && (
-        <div className="mu-student-channel-layout">
-          {/* Active Notices Card (Mobile-Safe Wrapping, Zero Overflow) */}
-          <section
-            className={`mu-feed-notice-card ${
-              hasEmergencyNotice ? 'is-emergency' : ''
-            } ${filteredNotices.length === 0 ? 'is-empty' : ''}`}
-          >
-            <div className="mu-feed-rail-head">
-              <div className="mu-feed-rail-title">
-                {hasEmergencyNotice ? (
-                  <AlertTriangle size={16} />
-                ) : (
-                  <Megaphone size={16} />
-                )}
-                <span>Active Notices ({filteredNotices.length})</span>
-              </div>
-              {filteredNotices.length > 0 && (
-                <button
-                  type="button"
-                  className="mu-feed-notice-toggle-btn"
-                  onClick={() => setNoticesExpanded((v) => !v)}
-                  aria-expanded={noticesExpanded}
-                >
-                  <span>{noticesExpanded ? 'Hide' : 'View'}</span>
-                  {noticesExpanded ? (
-                    <ChevronUp size={14} />
-                  ) : (
-                    <ChevronDown size={14} />
-                  )}
-                </button>
-              )}
-            </div>
-
-            {filteredNotices.length === 0 ? (
-              <p className="mu-feed-notice-empty">
-                No active circular right now.
-              </p>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="mu-feed-notice-preview"
-                  onClick={() => setNoticesExpanded((v) => !v)}
-                  aria-expanded={noticesExpanded}
-                >
-                  <span className="mu-feed-notice-headline">
-                    {filteredNotices[0]?.title || 'Official Department Notice'}
-                  </span>
-                  {filteredNotices.length > 1 && (
-                    <span className="mu-feed-notice-more">
-                      +{filteredNotices.length - 1} more
-                    </span>
-                  )}
-                </button>
-
-                {noticesExpanded && (
-                  <div className="mu-feed-notice-drawer">
-                    <NoticeBanner
-                      notices={filteredNotices}
-                      onDeleteNotice={
-                        canDraftDepartmentNotice ? handleDeleteDeptNotice : undefined
-                      }
-                      canDeletePredicate={(n) =>
-                        Boolean(
-                          n.department_code && n.department_code === activeDeptCode
-                        )
-                      }
-                    />
-                  </div>
-                )}
-              </>
-            )}
-          </section>
-
-          {/* WhatsApp-Style Mewar Theme Broadcast Feed */}
+        <div className="mu-wa-shell is-student-readonly">
+          {renderActiveNoticesStrip()}
           {renderMessageStream()}
 
-          {/* Single Clean Read-Only Notice Line at Bottom */}
           <div className="mu-feed-readonly-strip is-bottom">
-            <ShieldCheck size={17} />
-            <span>
-              Official updates, study files, photos &amp; links from your faculty, HOD &amp; admin
-            </span>
+            <span>Only teachers &amp; admins can send messages</span>
           </div>
         </div>
       )}
 
-      {/* HOD Department Notice Modal */}
+      {/* HOD & Chief Admin Notice Modal */}
       {noticeModalOpen && (
         <div
           className="mu-modal-backdrop"
@@ -1294,7 +1527,9 @@ function NotificationChatBoardInner({
             <div className="mu-card-header">
               <h3 id="hod-notice-modal-title" className="mu-card-title">
                 <Megaphone size={18} />
-                Draft {activeDeptCode} Department Notice
+                {actor?.role === 'chief_admin'
+                  ? 'Publish Timed Notice'
+                  : `Draft ${activeDeptCode} Department Notice`}
               </h3>
               <button
                 type="button"
@@ -1313,119 +1548,7 @@ function NotificationChatBoardInner({
             )}
 
             <form onSubmit={handleDraftDepartmentNotice}>
-              <div className="mu-field">
-                <span className="mu-label">Notice Priority Type</span>
-                <div className="mu-notice-type-grid">
-                  <button
-                    type="button"
-                    className={`mu-type-pill ${
-                      !noticeIsEmergency ? 'active' : ''
-                    }`}
-                    onClick={() => setNoticeIsEmergency(false)}
-                  >
-                    <Megaphone size={15} />
-                    Normal Notice
-                  </button>
-                  <button
-                    type="button"
-                    className={`mu-type-pill is-emergency ${
-                      noticeIsEmergency ? 'active' : ''
-                    }`}
-                    onClick={() => setNoticeIsEmergency(true)}
-                  >
-                    <AlertTriangle size={15} />
-                    Emergency Alert
-                  </button>
-                </div>
-              </div>
-
-              <div className="mu-grid-2" style={{ gap: '0.75rem' }}>
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="hod-notice-audience">
-                    Target Audience ({activeDeptCode} Only)
-                  </label>
-                  <select
-                    id="hod-notice-audience"
-                    className="mu-select"
-                    value={noticeAudience}
-                    onChange={(e) => setNoticeAudience(e.target.value)}
-                  >
-                    <option value="both">
-                      Both Teachers & Students ({activeDeptCode})
-                    </option>
-                    <option value="teachers_only">
-                      Department Teachers Only ({activeDeptCode})
-                    </option>
-                  </select>
-                </div>
-
-                <div className="mu-field">
-                  <label className="mu-label" htmlFor="hod-notice-duration">
-                    Visible Timer Duration
-                  </label>
-                  <select
-                    id="hod-notice-duration"
-                    className="mu-select"
-                    value={noticeHours}
-                    onChange={(e) => setNoticeHours(e.target.value)}
-                  >
-                    <option value="1">1 Hour</option>
-                    <option value="6">6 Hours</option>
-                    <option value="12">12 Hours</option>
-                    <option value="24">24 Hours (1 Day)</option>
-                    <option value="72">3 Days</option>
-                    <option value="168">7 Days</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="mu-field">
-                <label className="mu-label" htmlFor="hod-notice-title">
-                  Notice Title
-                </label>
-                <input
-                  id="hod-notice-title"
-                  type="text"
-                  className="mu-input"
-                  placeholder={
-                    noticeIsEmergency
-                      ? 'e.g. Urgent Lab Timing / Exam Hall Change'
-                      : 'e.g. Internal Assessment Schedule'
-                  }
-                  value={noticeTitle}
-                  onChange={(e) => setNoticeTitle(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="mu-field">
-                <label className="mu-label" htmlFor="hod-notice-msg">
-                  Notice Message
-                </label>
-                <textarea
-                  id="hod-notice-msg"
-                  rows={3}
-                  className="mu-textarea"
-                  placeholder={`Write official ${activeDeptCode} department announcement...`}
-                  value={noticeMsg}
-                  onChange={(e) => setNoticeMsg(e.target.value)}
-                  required
-                />
-              </div>
-
-              <button
-                type="submit"
-                className={`mu-btn mu-btn-full ${
-                  noticeIsEmergency ? 'mu-btn-danger' : 'mu-btn-primary'
-                }`}
-                disabled={publishingNotice}
-              >
-                {publishingNotice
-                  ? 'Publishing...'
-                  : noticeIsEmergency
-                    ? `Publish Emergency Alert (${activeDeptCode})`
-                    : `Publish Department Notice (${activeDeptCode})`}
-              </button>
+              {renderNoticeDraftFields('modal')}
             </form>
           </div>
         </div>

@@ -88,13 +88,14 @@ router.post('/student-login', loginLimiter, async (req, res) => {
         type: 'student',
       },
       env.studentSessionSecret,
-      { expiresIn: '4h' }
+      { expiresIn: '7d' }
     );
 
     setStudentSessionCookie(res, sessionToken);
 
     return res.json({
       student: sanitizeStudentProfile(student),
+      sessionToken,
       redirectTo: '/student-dashboard',
     });
   } catch (err) {
@@ -188,6 +189,7 @@ router.post('/staff-login', loginLimiter, async (req, res) => {
 
     return res.json({
       user: sanitizeStaffProfile(applySelfTeacherFallback(staff, authData.user)),
+      accessToken: authData.session.access_token,
       redirectTo: getStaffRedirectPath(staff.role),
     });
   } catch (err) {
@@ -233,6 +235,7 @@ router.post('/refresh', async (req, res) => {
     setStaffSessionCookies(res, data.session);
     return res.json({
       user: sanitizeStaffProfile(staff),
+      accessToken: data.session.access_token,
       redirectTo: getStaffRedirectPath(staff.role),
     });
   } catch (err) {

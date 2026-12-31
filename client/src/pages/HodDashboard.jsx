@@ -33,10 +33,11 @@ import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
+import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
-import { uploadFileDirect } from '../utils/fileUpload.js';
+import { prepareFileForUpload, uploadFileDirect } from '../utils/fileUpload.js';
 
 const YEAR_OPTIONS = [
   '1 YEAR',
@@ -83,14 +84,18 @@ const EMPTY_NOTE_FORM = {
   resourceUrl: '',
 };
 
-async function uploadNoteFile(file, departmentCode) {
-  const res = await uploadFileDirect('/teacher/notes/upload', file, {
-    departmentCode,
-  });
+async function uploadNoteFile(file, departmentCode, onProgress) {
+  const res = await uploadFileDirect(
+    '/teacher/notes/upload',
+    file,
+    { departmentCode },
+    { onProgress }
+  );
   return res.publicUrl;
 }
 
 export default function HodDashboard() {
+  const { startUploadTask } = useUploadManager();
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
@@ -179,8 +184,14 @@ export default function HodDashboard() {
       },
     });
 
+    const onUploadComplete = () => {
+      scheduleRefresh();
+    };
+    window.addEventListener('mu:upload-complete', onUploadComplete);
+
     return () => {
       if (refreshTimer) clearTimeout(refreshTimer);
+      window.removeEventListener('mu:upload-complete', onUploadComplete);
       unsubscribe();
     };
   }, [loadOverview]);
@@ -345,36 +356,52 @@ export default function HodDashboard() {
   const handlePublishNote = async (e) => {
     e.preventDefault();
     setFeedback({ type: '', text: '' });
-    setPublishingNote(true);
-    try {
-      const targetDept = noteForm.departmentCode || overview?.department?.code;
-      let finalResourceUrl = noteForm.resourceUrl.trim();
-      if (noteFile) {
-        finalResourceUrl = await uploadNoteFile(noteFile, targetDept);
-      }
+    const targetDept = noteForm.departmentCode || overview?.department?.code;
+    const snapForm = { ...noteForm, departmentCode: targetDept };
+    const snapFile = noteFile;
 
-      await apiRequest('/teacher/notes', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...noteForm,
-          departmentCode: targetDept,
-          resourceUrl: finalResourceUrl,
-        }),
+    setNoteForm({
+      ...EMPTY_NOTE_FORM,
+      departmentCode: overview?.department?.code || '',
+    });
+    setNoteFile(null);
+    setPublishModalOpen(false);
+    setPublishingNote(true);
+
+    try {
+      await startUploadTask({
+        label: snapFile
+          ? `Uploading "${snapForm.title}"`
+          : `Publishing "${snapForm.title}"`,
+        kind: 'note',
+        file: snapFile,
+        execute: async ({ preparedFile, onProgress }) => {
+          let finalResourceUrl = snapForm.resourceUrl.trim();
+          const readyFile = preparedFile || snapFile;
+          if (readyFile) {
+            finalResourceUrl = await uploadNoteFile(
+              readyFile,
+              targetDept,
+              onProgress
+            );
+          }
+          return apiRequest('/teacher/notes', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...snapForm,
+              resourceUrl: finalResourceUrl,
+            }),
+          });
+        },
       });
 
       setFeedback({
         type: 'success',
-        text: `Published "${noteForm.title}" for ${noteForm.courseFilter} (${noteForm.semester}).`,
+        text: `Published "${snapForm.title}" for ${snapForm.courseFilter} (${snapForm.semester}).`,
       });
-      setNoteForm({
-        ...EMPTY_NOTE_FORM,
-        departmentCode: overview?.department?.code || '',
-      });
-      setNoteFile(null);
-      setPublishModalOpen(false);
       await loadOverview({ silent: true });
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      setFeedback({ type: 'error', text: err.message || 'Failed to publish note.' });
     } finally {
       setPublishingNote(false);
     }
@@ -400,28 +427,44 @@ export default function HodDashboard() {
     e.preventDefault();
     if (!editNote) return;
     setFeedback({ type: '', text: '' });
+    const targetId = editNote.id;
+    const snapEditForm = { ...editForm };
+    const snapEditFile = editFile;
+
+    setEditNote(null);
+    setEditFile(null);
     setSavingEdit(true);
+
     try {
-      let finalResourceUrl = editForm.resourceUrl.trim();
-      if (editFile) {
-        finalResourceUrl = await uploadNoteFile(
-          editFile,
-          editForm.departmentCode
-        );
-      }
-      await apiRequest(`/teacher/notes/${editNote.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          ...editForm,
-          resourceUrl: finalResourceUrl,
-        }),
+      await startUploadTask({
+        label: snapEditFile
+          ? `Updating "${snapEditForm.title}"`
+          : `Saving "${snapEditForm.title}"`,
+        kind: 'note',
+        file: snapEditFile,
+        execute: async ({ preparedFile, onProgress }) => {
+          let finalResourceUrl = snapEditForm.resourceUrl.trim();
+          const readyFile = preparedFile || snapEditFile;
+          if (readyFile) {
+            finalResourceUrl = await uploadNoteFile(
+              readyFile,
+              snapEditForm.departmentCode,
+              onProgress
+            );
+          }
+          return apiRequest(`/teacher/notes/${targetId}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              ...snapEditForm,
+              resourceUrl: finalResourceUrl,
+            }),
+          });
+        },
       });
-      setFeedback({ type: 'success', text: `Updated "${editForm.title}".` });
-      setEditNote(null);
-      setEditFile(null);
+      setFeedback({ type: 'success', text: `Updated "${snapEditForm.title}".` });
       await loadOverview({ silent: true });
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      setFeedback({ type: 'error', text: err.message || 'Failed to update note.' });
     } finally {
       setSavingEdit(false);
     }
@@ -486,9 +529,16 @@ export default function HodDashboard() {
     { id: 'notes', label: `Notes Manager (${overview?.notes?.length || 0})` },
   ];
 
+  const unreadChatCount = activeTab === 'chat' ? 0 : realtime.unreadCount || 0;
+
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: MessageSquare,
+      badge: unreadChatCount,
+    },
     {
       id: 'teachers',
       label: 'Faculty',
@@ -504,24 +554,29 @@ export default function HodDashboard() {
     { id: 'profile', label: 'Profile', icon: UserCircle2 },
   ];
 
-  const activeNoticesCount = overview?.notices?.length || 0;
-  const isHomeFullScreen = activeTab === 'home' || activeTab === 'chat';
+  const isHomeFullScreen = activeTab === 'chat';
 
   return (
     <div
       className={`mu-dash-shell has-staff-dock ${
-        isHomeFullScreen ? 'is-fullscreen-chat' : ''
+        isHomeFullScreen ? 'is-fullscreen-chat is-wa-fullscreen' : ''
       }`}
     >
       <DashboardHeader
         subtitle="Head of Department (HOD) Console"
         navItems={navItems}
         activeNav={activeTab}
-        onSelectNav={setActiveTab}
+        onSelectNav={(tab) => {
+          if (tab === 'chat') realtime.markAllSeen?.();
+          setActiveTab(tab);
+        }}
         hideTopNav
-        onOpenNotifications={() => setActiveTab('chat')}
+        onOpenNotifications={() => {
+          realtime.markAllSeen?.();
+          setActiveTab('chat');
+        }}
         isNotificationsActive={activeTab === 'chat'}
-        notificationCount={activeNoticesCount}
+        notificationCount={unreadChatCount}
         onOpenProfile={() => setActiveTab('profile')}
         isProfileActive={activeTab === 'profile'}
       />
@@ -542,7 +597,7 @@ export default function HodDashboard() {
           </div>
         )}
 
-        {/* PAGE 1 (DEFAULT HOME): Compose & Department Info */}
+        {/* PAGE 1 (DEFAULT HOME): Received Notices + Notice Drop */}
         {activeTab === 'home' && (
           <NotificationChatBoard
             departmentCode={dept?.code}
@@ -551,12 +606,15 @@ export default function HodDashboard() {
             fullScreen
             mode="home"
             realtimeState={realtime}
-            onOpenChatTab={() => setActiveTab('chat')}
+            onOpenChatTab={() => {
+              realtime.markAllSeen?.();
+              setActiveTab('chat');
+            }}
             onNoticesChanged={() => loadOverview({ silent: true })}
           />
         )}
 
-        {/* DEDICATED CHAT VIEW: All Staff & Own Messages */}
+        {/* DEDICATED CHAT VIEW: Full-Screen WhatsApp Group Chat */}
         {activeTab === 'chat' && (
           <NotificationChatBoard
             departmentCode={dept?.code}
@@ -564,6 +622,7 @@ export default function HodDashboard() {
             canDraftDepartmentNotice
             fullScreen
             mode="chat"
+            onBack={() => setActiveTab('home')}
             realtimeState={realtime}
             onNoticesChanged={() => loadOverview({ silent: true })}
           />
@@ -1089,25 +1148,23 @@ export default function HodDashboard() {
                   </div>
 
                   {isSelfTeacher && (
-                    <>
-                      <button
-                        type="button"
-                        className="mu-btn mu-btn-secondary mu-btn-sm"
-                        onClick={() => setSubjectsDrawerOpen((v) => !v)}
-                      >
-                        <Layers size={14} />
-                        My Subjects ({overview?.subjects?.length || 0})
-                      </button>
-                      <button
-                        type="button"
-                        className="mu-btn mu-btn-primary mu-btn-sm"
-                        onClick={() => setPublishModalOpen(true)}
-                      >
-                        <FilePlus2 size={14} />
-                        Publish Note
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className="mu-btn mu-btn-secondary mu-btn-sm"
+                      onClick={() => setSubjectsDrawerOpen((v) => !v)}
+                    >
+                      <Layers size={14} />
+                      My Subjects ({overview?.subjects?.length || 0})
+                    </button>
                   )}
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-primary mu-btn-sm"
+                    onClick={() => setPublishModalOpen(true)}
+                  >
+                    <FilePlus2 size={14} />
+                    Publish Note
+                  </button>
                 </div>
               </div>
 
@@ -1187,40 +1244,33 @@ export default function HodDashboard() {
                           )}
                         </div>
 
-                        <div
-                          style={{
-                            display: 'flex',
-                            flexWrap: 'wrap',
-                            gap: '0.38rem',
-                            paddingTop: '0.55rem',
-                            borderTop: '1px solid var(--surface-soft)',
-                          }}
-                        >
+                        <div className="mu-note-card-actions">
                           <button
                             type="button"
                             className="mu-btn mu-btn-primary mu-btn-sm"
                             onClick={() => setViewNote(n)}
                           >
                             <Eye size={13} />
-                            View
+                            <span>View</span>
                           </button>
-                          {isOwnNote && isSelfTeacher && (
+                          {(isOwnNote || isSelfTeacher) && (
                             <button
                               type="button"
                               className="mu-btn mu-btn-secondary mu-btn-sm"
                               onClick={() => openEditModal(n)}
                             >
                               <Edit3 size={13} />
-                              Edit
+                              <span>Edit</span>
                             </button>
                           )}
                           <button
                             type="button"
                             className="mu-btn mu-btn-danger mu-btn-sm"
                             onClick={() => handleDeleteNote(n)}
+                            aria-label={`Delete ${n.title}`}
                           >
                             <Trash2 size={13} />
-                            Delete
+                            <span>Delete</span>
                           </button>
                         </div>
                       </article>
@@ -1247,7 +1297,7 @@ export default function HodDashboard() {
       )}
 
       {/* Floating Publish Note Button (Desktop Only — Inline button used on Mobile) */}
-      {activeTab === 'notes' && isSelfTeacher && (
+      {activeTab === 'notes' && (
         <button
           type="button"
           className="mu-fab-btn mu-fab-desktop-only"
@@ -1398,8 +1448,8 @@ export default function HodDashboard() {
         </div>
       )}
 
-      {/* Modal: Publish Note as Teaching HOD */}
-      {publishModalOpen && isSelfTeacher && (
+      {/* Modal: Publish Note as HOD */}
+      {publishModalOpen && (
         <div className="mu-modal-backdrop" role="dialog" aria-modal="true">
           <div className="mu-modal">
             <div className="mu-card-header">
@@ -1546,7 +1596,14 @@ export default function HodDashboard() {
                   type="file"
                   accept="*/*"
                   style={{ display: 'none' }}
-                  onChange={(e) => setNoteFile(e.target.files?.[0] || null)}
+                  onChange={async (e) => {
+                    const picked = e.target.files?.[0] || null;
+                    setNoteFile(picked);
+                    if (picked) {
+                      const prepared = await prepareFileForUpload(picked).catch(() => null);
+                      if (prepared) setNoteFile(prepared);
+                    }
+                  }}
                 />
               </div>
 
@@ -1651,7 +1708,14 @@ export default function HodDashboard() {
                   type="file"
                   accept="*/*"
                   className="mu-input"
-                  onChange={(e) => setEditFile(e.target.files?.[0] || null)}
+                  onChange={async (e) => {
+                    const picked = e.target.files?.[0] || null;
+                    setEditFile(picked);
+                    if (picked) {
+                      const prepared = await prepareFileForUpload(picked).catch(() => null);
+                      if (prepared) setEditFile(prepared);
+                    }
+                  }}
                 />
               </div>
               <button

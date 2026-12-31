@@ -1,16 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookMarked,
   CheckCircle2,
   Download,
   Eye,
-  FileText,
+  RefreshCw,
   Trash2,
   UploadCloud,
 } from 'lucide-react';
+import { useUploadManager } from '../context/UploadContext.jsx';
 import { apiRequest } from '../services/api.js';
-import { uploadFileDirect } from '../utils/fileUpload.js';
+import { prepareFileForUpload, uploadFileDirect } from '../utils/fileUpload.js';
 
 const SYLLABUS_YEARS = [
   '1 YEAR',
@@ -40,10 +41,12 @@ export default function SyllabusManagerCard({
   lockDepartment = false,
   currentProfileId = null,
   isHod = false,
+  isChiefAdmin = false,
   onUploaded,
   onDeleted,
   onViewSyllabus,
 }) {
+  const { startUploadTask } = useUploadManager();
   const [departmentCode, setDepartmentCode] = useState(
     defaultDepartmentCode || 'CSE'
   );
@@ -52,26 +55,125 @@ export default function SyllabusManagerCard({
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
   const [file, setFile] = useState(null);
+  const [preparingFile, setPreparingFile] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [statusMsg, setStatusMsg] = useState({ type: '', text: '' });
 
-  const resolvedDept = lockDepartment
-    ? defaultDepartmentCode || departmentCode
-    : departmentCode || defaultDepartmentCode;
+  const resolvedDept = (
+    lockDepartment
+      ? defaultDepartmentCode || departmentCode
+      : departmentCode || defaultDepartmentCode
+  )
+    .trim()
+    .toUpperCase();
 
   const sortedSyllabi = useMemo(
     () =>
       [...syllabi].sort(
         (a, b) =>
-          new Date(b.created_at || 0).getTime() -
-          new Date(a.created_at || 0).getTime()
+          new Date(b.updated_at || b.created_at || 0).getTime() -
+          new Date(a.updated_at || a.created_at || 0).getTime()
       ),
     [syllabi]
   );
 
+  // Detect if a syllabus already exists for the currently selected (Dept, Course, Year) slot
+  const existingForSelectedSlot = useMemo(() => {
+    return (
+      sortedSyllabi.find(
+        (s) =>
+          String(s.department_code || '').toUpperCase() === resolvedDept &&
+          String(s.course_filter || '').toUpperCase() ===
+            String(courseFilter || '').toUpperCase() &&
+          String(s.semester || '').toUpperCase() ===
+            String(semester || '').toUpperCase()
+      ) || null
+    );
+  }, [sortedSyllabi, resolvedDept, courseFilter, semester]);
+
+  // If user switches Course/Year/Dept away from replaceTarget, clear replace mode automatically
+  useEffect(() => {
+    if (
+      replaceTarget &&
+      (!existingForSelectedSlot || existingForSelectedSlot.id !== replaceTarget.id)
+    ) {
+      setReplaceTarget(null);
+    }
+  }, [existingForSelectedSlot, replaceTarget]);
+
+  const isReplacing = Boolean(
+    replaceTarget &&
+      existingForSelectedSlot &&
+      replaceTarget.id === existingForSelectedSlot.id
+  );
+
+  const slotBlockedForNewUpload = Boolean(existingForSelectedSlot && !isReplacing);
+
+  const canModifySyllabus = (syl) => {
+    if (!syl) return false;
+    if (isChiefAdmin || isHod) return true;
+    // Any teacher within the same department (or original uploader) can replace
+    if (
+      String(syl.department_code || '').toUpperCase() ===
+      String(defaultDepartmentCode || '').toUpperCase()
+    ) {
+      return true;
+    }
+    return Boolean(currentProfileId && syl.uploaded_by === currentProfileId);
+  };
+
+  const handlePickFile = async (picked) => {
+    if (!picked) {
+      setFile(null);
+      return;
+    }
+    setFile(picked);
+    if (!title.trim()) {
+      setTitle(picked.name.replace(/\.[^.]+$/, ''));
+    }
+    setPreparingFile(true);
+    try {
+      const prepared = await prepareFileForUpload(picked);
+      if (prepared) setFile(prepared);
+    } catch {
+      // Keep original handle if buffering fails
+    } finally {
+      setPreparingFile(false);
+    }
+  };
+
+  const startReplaceMode = (syl) => {
+    if (!lockDepartment && syl.department_code) {
+      setDepartmentCode(syl.department_code);
+    }
+    setCourseFilter(syl.course_filter || 'BCA');
+    setSemester(syl.semester || '1 YEAR');
+    setTitle(syl.title || '');
+    setSummary(syl.summary || '');
+    setReplaceTarget(syl);
+    setStatusMsg({
+      type: 'info',
+      text: `Replacing existing syllabus "${syl.title}" (${syl.course_filter} • ${syl.semester}). Select a new file below and click Replace Syllabus.`,
+    });
+    document
+      .getElementById('mu-syllabus-upload-box')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleUpload = async (e) => {
     e.preventDefault();
     setStatusMsg({ type: '', text: '' });
+
+    if (slotBlockedForNewUpload) {
+      setStatusMsg({
+        type: 'error',
+        text: `Syllabus for ${courseFilter} (${semester}) is already uploaded by ${
+          existingForSelectedSlot.uploaded_by_name || 'faculty'
+        }. Click "Replace Existing" to update it.`,
+      });
+      return;
+    }
 
     if (!file) {
       setStatusMsg({
@@ -81,23 +183,55 @@ export default function SyllabusManagerCard({
       return;
     }
 
+    const snapFile = file;
+    const snapDept = resolvedDept;
+    const snapCourse = courseFilter;
+    const snapSem = semester;
+    const snapTitle = title.trim() || snapFile.name.replace(/\.[^.]+$/, '');
+    const snapSummary = summary.trim();
+    const snapReplaceId = isReplacing ? replaceTarget.id : null;
+
+    // Reset form immediately so upload finishes cleanly in background even if user navigates away
+    setTitle('');
+    setSummary('');
+    setFile(null);
+    setReplaceTarget(null);
     setUploading(true);
+
     try {
-      const res = await uploadFileDirect('/teacher/syllabus', file, {
-        departmentCode: resolvedDept,
-        courseFilter,
-        semester,
-        title: title.trim() || file.name.replace(/\.[^.]+$/, ''),
-        summary: summary.trim(),
+      const res = await startUploadTask({
+        label: snapReplaceId
+          ? `Replacing ${snapCourse} (${snapSem}) Syllabus`
+          : `Uploading ${snapCourse} (${snapSem}) Syllabus`,
+        kind: 'syllabus',
+        file: snapFile,
+        execute: async ({ preparedFile, onProgress }) => {
+          const endpoint = snapReplaceId
+            ? `/teacher/syllabus/${snapReplaceId}`
+            : '/teacher/syllabus';
+          const method = snapReplaceId ? 'PUT' : 'POST';
+          return uploadFileDirect(
+            endpoint,
+            preparedFile || snapFile,
+            {
+              departmentCode: snapDept,
+              courseFilter: snapCourse,
+              semester: snapSem,
+              title: snapTitle,
+              summary: snapSummary,
+              replace: snapReplaceId ? 'true' : 'false',
+            },
+            { method, onProgress }
+          );
+        },
       });
 
       setStatusMsg({
         type: 'success',
-        text: `Uploaded syllabus "${res?.syllabus?.title || title}" for ${courseFilter} (${semester}).`,
+        text: snapReplaceId
+          ? `Replaced syllabus "${res?.syllabus?.title || snapTitle}" for ${snapCourse} (${snapSem}).`
+          : `Uploaded syllabus "${res?.syllabus?.title || snapTitle}" for ${snapCourse} (${snapSem}).`,
       });
-      setTitle('');
-      setSummary('');
-      setFile(null);
       if (res?.syllabus) {
         onUploaded?.(res.syllabus);
       }
@@ -116,6 +250,7 @@ export default function SyllabusManagerCard({
     setStatusMsg({ type: '', text: '' });
     try {
       await apiRequest(`/teacher/syllabus/${syl.id}`, { method: 'DELETE' });
+      if (replaceTarget?.id === syl.id) setReplaceTarget(null);
       setStatusMsg({ type: 'success', text: `Removed "${syl.title}".` });
       onDeleted?.(syl.id);
     } catch (err) {
@@ -132,11 +267,10 @@ export default function SyllabusManagerCard({
         <div>
           <h3 className="mu-card-title">
             <BookMarked size={18} />
-            <span>Upload Course Syllabus ({sortedSyllabi.length})</span>
+            <span>Course Syllabus ({sortedSyllabi.length})</span>
           </h3>
           <p className="mu-card-subtitle">
-            Supports all file formats (PDF, DOCX, PPTX, XLSX, Images, ZIP, TXT).
-            Updates Student Syllabus year-wise in real time.
+            One active syllabus per Course &amp; Year slot. Supports all formats (up to 25 MB) and updates Students live.
           </p>
         </div>
       </div>
@@ -144,7 +278,11 @@ export default function SyllabusManagerCard({
       {statusMsg.text && (
         <div
           className={`mu-alert ${
-            statusMsg.type === 'error' ? 'mu-alert-error' : 'mu-alert-success'
+            statusMsg.type === 'error'
+              ? 'mu-alert-error'
+              : statusMsg.type === 'info'
+                ? 'mu-alert-info'
+                : 'mu-alert-success'
           }`}
         >
           {statusMsg.type === 'error' ? (
@@ -153,6 +291,44 @@ export default function SyllabusManagerCard({
             <CheckCircle2 size={17} />
           )}
           <span>{statusMsg.text}</span>
+        </div>
+      )}
+
+      {existingForSelectedSlot && (
+        <div className="mu-syllabus-slot-banner">
+          <div className="mu-syllabus-slot-info">
+            <AlertCircle size={16} />
+            <span>
+              <strong>
+                {courseFilter} ({semester}) • {resolvedDept}
+              </strong>{' '}
+              already has a syllabus uploaded by{' '}
+              <strong>
+                {existingForSelectedSlot.uploaded_by_name || 'Faculty'}
+              </strong>
+              . Duplicate uploads are disabled.
+            </span>
+          </div>
+          {canModifySyllabus(existingForSelectedSlot) && (
+            <button
+              type="button"
+              className={`mu-btn mu-btn-sm ${
+                isReplacing ? 'mu-btn-secondary' : 'mu-btn-primary'
+              }`}
+              onClick={() => {
+                if (isReplacing) {
+                  setReplaceTarget(null);
+                  setTitle('');
+                  setSummary('');
+                } else {
+                  startReplaceMode(existingForSelectedSlot);
+                }
+              }}
+            >
+              <RefreshCw size={13} />
+              <span>{isReplacing ? 'Cancel Replace' : 'Replace Existing'}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -225,17 +401,29 @@ export default function SyllabusManagerCard({
               placeholder="e.g. BCA 1st Year Official Syllabus"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              disabled={slotBlockedForNewUpload}
             />
           </div>
         </div>
 
         <div className="mu-syllabus-upload-row">
-          <label htmlFor="syl-file-input" className="mu-upload-dropzone mu-syl-dropzone">
+          <label
+            htmlFor="syl-file-input"
+            className={`mu-upload-dropzone mu-syl-dropzone ${
+              slotBlockedForNewUpload ? 'is-disabled' : ''
+            }`}
+          >
             <UploadCloud size={20} style={{ flexShrink: 0 }} />
             <span>
-              {file
-                ? `${file.name} (${(file.size / 1024).toFixed(0)} KB)`
-                : 'Select Syllabus File (Any Format Supported — up to 25 MB)'}
+              {slotBlockedForNewUpload
+                ? 'Slot locked — Click "Replace Existing" above to update'
+                : file
+                  ? `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)${
+                      preparingFile ? ' • Preparing...' : ''
+                    }`
+                  : isReplacing
+                    ? 'Select Replacement Syllabus File (up to 25 MB)'
+                    : 'Select Syllabus File (Any Format Supported — up to 25 MB)'}
             </span>
           </label>
           <input
@@ -243,12 +431,10 @@ export default function SyllabusManagerCard({
             type="file"
             accept="*/*"
             style={{ display: 'none' }}
+            disabled={slotBlockedForNewUpload}
             onChange={(e) => {
               const picked = e.target.files?.[0] || null;
-              setFile(picked);
-              if (picked && !title.trim()) {
-                setTitle(picked.name.replace(/\.[^.]+$/, ''));
-              }
+              handlePickFile(picked);
               e.target.value = '';
             }}
           />
@@ -256,10 +442,18 @@ export default function SyllabusManagerCard({
           <button
             type="submit"
             className="mu-btn mu-btn-primary mu-syl-submit-btn"
-            disabled={uploading}
+            disabled={uploading || preparingFile || slotBlockedForNewUpload}
           >
-            <UploadCloud size={16} />
-            <span>{uploading ? 'Uploading...' : 'Upload Syllabus'}</span>
+            {isReplacing ? <RefreshCw size={16} /> : <UploadCloud size={16} />}
+            <span>
+              {uploading
+                ? 'Uploading...'
+                : isReplacing
+                  ? 'Replace Syllabus'
+                  : slotBlockedForNewUpload
+                    ? 'Already Uploaded'
+                    : 'Upload Syllabus'}
+            </span>
           </button>
         </div>
       </form>
@@ -267,7 +461,9 @@ export default function SyllabusManagerCard({
       {sortedSyllabi.length > 0 && (
         <div className="mu-syllabus-list">
           {sortedSyllabi.map((syl) => {
+            const canReplace = canModifySyllabus(syl);
             const canRemove =
+              isChiefAdmin ||
               isHod ||
               (currentProfileId && syl.uploaded_by === currentProfileId);
             return (
@@ -287,28 +483,43 @@ export default function SyllabusManagerCard({
                 </div>
 
                 <div className="mu-syllabus-item-actions">
-                  {onViewSyllabus && (
+                  <div className="mu-card-action-pair">
+                    {onViewSyllabus && (
+                      <button
+                        type="button"
+                        className="mu-btn mu-btn-primary mu-btn-sm"
+                        onClick={() => onViewSyllabus(syl)}
+                      >
+                        <Eye size={13} />
+                        <span>View</span>
+                      </button>
+                    )}
+                    {syl.resource_url && (
+                      <a
+                        href={syl.resource_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        download
+                        className="mu-btn mu-btn-secondary mu-btn-sm"
+                      >
+                        <Download size={13} />
+                        <span>Download</span>
+                      </a>
+                    )}
+                  </div>
+
+                  {canReplace && (
                     <button
                       type="button"
-                      className="mu-btn mu-btn-primary mu-btn-sm"
-                      onClick={() => onViewSyllabus(syl)}
+                      className="mu-btn mu-btn-secondary mu-btn-sm"
+                      onClick={() => startReplaceMode(syl)}
+                      title="Replace Syllabus"
                     >
-                      <Eye size={13} />
-                      View
+                      <RefreshCw size={13} />
+                      <span>Replace</span>
                     </button>
                   )}
-                  {syl.resource_url && (
-                    <a
-                      href={syl.resource_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      download
-                      className="mu-btn mu-btn-secondary mu-btn-sm"
-                    >
-                      <Download size={13} />
-                      Open
-                    </a>
-                  )}
+
                   {canRemove && (
                     <button
                       type="button"

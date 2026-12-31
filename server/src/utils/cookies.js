@@ -45,7 +45,7 @@ export function setStudentSessionCookie(res, token) {
   const opts = baseCookieOptions(res);
   res.cookie(COOKIE_NAMES.studentSession, token, {
     ...opts,
-    maxAge: 24 * 60 * 60 * 1000,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 
   // Clear any staff session cookies so sessions never overlap

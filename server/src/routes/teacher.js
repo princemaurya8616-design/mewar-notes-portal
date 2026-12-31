@@ -22,9 +22,12 @@ function optionalSingleFileUpload(req, res, next) {
   }
   return uploadMiddleware.single('file')(req, res, (err) => {
     if (err) {
-      return res
-        .status(400)
-        .json({ error: err.message || 'Invalid file upload.' });
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const message =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'File is larger than the 25 MB upload limit.'
+          : err.message || 'Invalid file upload.';
+      return res.status(status).json({ error: message });
     }
     return next();
   });
@@ -322,7 +325,9 @@ router.post('/notes/upload-url', async (req, res) => {
 
 /**
  * POST /api/teacher/syllabus
- * Supports ALL file formats via direct multipart upload (or URL) and broadcasts live.
+ * Prevents duplicate syllabus for the same (department_code, course_filter, semester)
+ * unless replace=true is requested, in which case any authorized Teacher (dept),
+ * HOD (dept), or Chief Admin can replace the existing slot cleanly.
  */
 router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
   try {
@@ -339,6 +344,41 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
       .trim()
       .toUpperCase();
     const summaryInput = String(req.body?.summary || '').trim();
+    const allowReplace = String(req.body?.replace || '').toLowerCase() === 'true';
+
+    // Check if this (department_code, course_filter, semester) slot already has a syllabus
+    const { data: existingSyl, error: existingErr } = await supabaseAdmin
+      .from('academic_notes')
+      .select(
+        'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by, uploaded_by_name, is_published, created_at, updated_at'
+      )
+      .eq('unit_label', '__SYLLABUS__')
+      .eq('department_code', departmentCode)
+      .eq('course_filter', courseFilter)
+      .eq('semester', semester)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (existingErr) throw existingErr;
+
+    if (existingSyl && !allowReplace) {
+      return res.status(409).json({
+        error: `Syllabus for ${courseFilter} (${semester}) in ${departmentCode} is already uploaded by ${existingSyl.uploaded_by_name || 'faculty'}. Use "Replace Syllabus" to update it.`,
+        existingSyllabus: existingSyl,
+      });
+    }
+
+    if (
+      existingSyl &&
+      req.staff.role === 'teacher' &&
+      existingSyl.department_code !== req.staff.department_code &&
+      existingSyl.uploaded_by !== req.staff.id
+    ) {
+      return res.status(403).json({
+        error: 'You can only replace syllabus files inside your own department.',
+      });
+    }
 
     let resourceUrl = String(req.body?.resourceUrl || '').trim() || null;
     let fileName = null;
@@ -358,7 +398,9 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
     const rawTitle = String(req.body?.title || '').trim();
     const title =
       rawTitle ||
-      (fileName ? fileName.replace(/\.[^.]+$/, '') : `${courseFilter} ${semester} Syllabus`);
+      (fileName
+        ? fileName.replace(/\.[^.]+$/, '')
+        : existingSyl?.title || `${courseFilter} ${semester} Syllabus`);
 
     if (!resourceUrl) {
       return res.status(400).json({
@@ -367,7 +409,55 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
     }
 
     const summary =
-      summaryInput || (fileName ? `File: ${fileName}` : 'Official Course Syllabus');
+      summaryInput || (fileName ? `File: ${fileName}` : existingSyl?.summary || 'Official Course Syllabus');
+    const uploaderLabel =
+      req.staff.role === 'hod'
+        ? `${req.staff.display_name} (HOD)`
+        : req.staff.role === 'chief_admin'
+          ? `${req.staff.display_name} (Chief Admin)`
+          : req.staff.display_name;
+
+    if (existingSyl && allowReplace) {
+      const { data: updated, error: updateErr } = await supabaseAdmin
+        .from('academic_notes')
+        .update({
+          title,
+          summary,
+          resource_url: resourceUrl,
+          uploaded_by: req.staff.id,
+          uploaded_by_name: uploaderLabel,
+          is_published: true,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existingSyl.id)
+        .select(
+          'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by, uploaded_by_name, is_published, created_at, updated_at'
+        )
+        .single();
+
+      if (updateErr) throw updateErr;
+
+      broadcastDepartmentEvent('syllabus_updated', departmentCode, {
+        syllabus: updated,
+      });
+
+      await recordAuditLog({
+        actorStaffId: req.staff.id,
+        actorLoginId: req.staff.login_id,
+        actorRole: req.staff.role,
+        action: 'REPLACE_SYLLABUS',
+        targetType: 'academic_notes',
+        targetId: updated.id,
+        metadata: {
+          title: updated.title,
+          departmentCode,
+          courseFilter,
+          semester,
+        },
+      });
+
+      return res.json({ syllabus: updated, replaced: true });
+    }
 
     const { data: syllabus, error } = await supabaseAdmin
       .from('academic_notes')
@@ -382,10 +472,7 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
         content_markdown: null,
         resource_url: resourceUrl,
         uploaded_by: req.staff.id,
-        uploaded_by_name:
-          req.staff.role === 'hod'
-            ? `${req.staff.display_name} (HOD)`
-            : req.staff.display_name,
+        uploaded_by_name: uploaderLabel,
         is_published: true,
       })
       .select(
@@ -418,6 +505,127 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
     return res
       .status(err.statusCode || 500)
       .json({ error: err.message || 'Failed to upload syllabus.' });
+  }
+});
+
+/**
+ * PUT /api/teacher/syllabus/:id
+ * Allows Teachers (own dept), HOD (own dept), and Chief Admin to replace an existing syllabus.
+ */
+router.put('/syllabus/:id', optionalSingleFileUpload, async (req, res) => {
+  try {
+    const { data: existing, error: findErr } = await supabaseAdmin
+      .from('academic_notes')
+      .select(
+        'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by, uploaded_by_name'
+      )
+      .eq('id', req.params.id)
+      .eq('unit_label', '__SYLLABUS__')
+      .maybeSingle();
+
+    if (findErr) throw findErr;
+    if (!existing) {
+      return res.status(404).json({ error: 'Syllabus not found.' });
+    }
+
+    if (
+      req.staff.role === 'hod' &&
+      existing.department_code !== req.staff.department_code
+    ) {
+      return res.status(403).json({
+        error: 'You can only replace syllabus files inside your department.',
+      });
+    }
+
+    if (
+      req.staff.role === 'teacher' &&
+      existing.department_code !== req.staff.department_code &&
+      existing.uploaded_by !== req.staff.id
+    ) {
+      return res.status(403).json({
+        error: 'You can only replace syllabus files inside your department.',
+      });
+    }
+
+    let resourceUrl = String(req.body?.resourceUrl || existing.resource_url || '').trim();
+    let fileName = null;
+
+    if (req.file) {
+      const uploaded = await uploadBufferToStorage({
+        folder: `syllabus/${existing.department_code}`,
+        ownerId: req.staff.id,
+        originalName: req.file.originalname,
+        contentType: req.file.mimetype,
+        buffer: req.file.buffer,
+      });
+      resourceUrl = uploaded.publicUrl;
+      fileName = uploaded.fileName;
+    }
+
+    if (!resourceUrl) {
+      return res.status(400).json({
+        error: 'Please select a replacement syllabus file.',
+      });
+    }
+
+    const rawTitle = String(req.body?.title || '').trim();
+    const title =
+      rawTitle ||
+      (fileName ? fileName.replace(/\.[^.]+$/, '') : existing.title);
+    const summaryInput = String(req.body?.summary || '').trim();
+    const summary =
+      summaryInput || (fileName ? `File: ${fileName}` : existing.summary);
+    const uploaderLabel =
+      req.staff.role === 'hod'
+        ? `${req.staff.display_name} (HOD)`
+        : req.staff.role === 'chief_admin'
+          ? `${req.staff.display_name} (Chief Admin)`
+          : req.staff.display_name;
+
+    const { data: updated, error: updateErr } = await supabaseAdmin
+      .from('academic_notes')
+      .update({
+        title,
+        summary,
+        resource_url: resourceUrl,
+        uploaded_by: req.staff.id,
+        uploaded_by_name: uploaderLabel,
+        is_published: true,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', existing.id)
+      .select(
+        'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, resource_url, uploaded_by, uploaded_by_name, is_published, created_at, updated_at'
+      )
+      .single();
+
+    if (updateErr) throw updateErr;
+
+    broadcastDepartmentEvent('syllabus_updated', existing.department_code, {
+      syllabus: updated,
+    });
+
+    await recordAuditLog({
+      actorStaffId: req.staff.id,
+      actorLoginId: req.staff.login_id,
+      actorRole: req.staff.role,
+      action: 'REPLACE_SYLLABUS',
+      targetType: 'academic_notes',
+      targetId: updated.id,
+      metadata: {
+        title: updated.title,
+        departmentCode: existing.department_code,
+        courseFilter: existing.course_filter,
+        semester: existing.semester,
+      },
+    });
+
+    return res.json({ syllabus: updated, replaced: true });
+  } catch (err) {
+    console.error('Replace syllabus error:', err?.message || err);
+    return res
+      .status(err.statusCode || 500)
+      .json({ error: err.message || 'Failed to replace syllabus.' });
   }
 });
 

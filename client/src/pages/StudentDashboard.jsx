@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -467,7 +468,8 @@ const HERO_FLOWERS = [
 ];
 
 export default function StudentDashboard() {
-  const { user: authUser } = useAuth();
+  const { user: authUser, logout } = useAuth();
+  const navigate = useNavigate();
 
   const [data, setData] = useState(() => readCachedDashboard(authUser?.murId));
   const [loading, setLoading] = useState(() => !readCachedDashboard(authUser?.murId));
@@ -518,6 +520,18 @@ export default function StudentDashboard() {
         setError('');
         writeCachedDashboard(authUser?.murId, res);
       } catch (err) {
+        if (err?.status === 401) {
+          try {
+            Object.keys(sessionStorage)
+              .filter((k) => k.startsWith('mu_student_dash_'))
+              .forEach((k) => sessionStorage.removeItem(k));
+          } catch {
+            // Ignore storage errors
+          }
+          await logout();
+          navigate('/', { replace: true });
+          return;
+        }
         if (!data) {
           setError(err.message || 'Unable to load academic notes.');
         }
@@ -857,6 +871,7 @@ export default function StudentDashboard() {
     const nowTs = Date.now();
     setLastSeenNotifTs(nowTs);
     writeNotifSeenTs(authUser?.murId, nowTs);
+    realtime.markAllSeen?.();
     setIsSearchPage(false);
     setIsSyllabusPage(false);
     setSelectedSyllabusYear(null);
@@ -985,36 +1000,7 @@ export default function StudentDashboard() {
     return Array.from(map.values());
   }, [data?.notices, realtime.notices, studentDeptCode]);
 
-  const unreadMessageCount = useMemo(() => {
-    if (isNotificationsPage) return 0;
-    let count = 0;
-    for (const msg of realtime.messages || []) {
-      if (
-        studentDeptCode &&
-        msg.department_code &&
-        msg.department_code !== studentDeptCode
-      ) {
-        continue;
-      }
-      const ts = new Date(msg.created_at).getTime();
-      if (Number.isFinite(ts) && ts > lastSeenNotifTs) {
-        count += 1;
-      }
-    }
-    for (const notice of mergedActiveNotices) {
-      const ts = new Date(notice.created_at).getTime();
-      if (Number.isFinite(ts) && ts > lastSeenNotifTs) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [
-    isNotificationsPage,
-    realtime.messages,
-    mergedActiveNotices,
-    studentDeptCode,
-    lastSeenNotifTs,
-  ]);
+  const unreadMessageCount = isNotificationsPage ? 0 : realtime.unreadCount || 0;
 
   const rtMessageTotal = realtime.messages?.length || 0;
   const rtNoticeTotal = mergedActiveNotices.length;
@@ -1026,7 +1012,8 @@ export default function StudentDashboard() {
       writeNotifSeenTs(authUser?.murId, next);
       return next;
     });
-  }, [isNotificationsPage, rtMessageTotal, rtNoticeTotal, authUser?.murId]);
+    realtime.markAllSeen?.();
+  }, [isNotificationsPage, rtMessageTotal, rtNoticeTotal, authUser?.murId, realtime.markAllSeen]);
 
   if (loading && !data) {
     return (
@@ -1209,7 +1196,7 @@ export default function StudentDashboard() {
   return (
     <div
       className={`mu-dash-shell mu-student-shell ${
-        isNotificationsPage ? 'is-fullscreen-chat' : ''
+        isNotificationsPage ? 'is-fullscreen-chat is-wa-fullscreen' : ''
       }`}
     >
       <DashboardHeader
@@ -1512,14 +1499,14 @@ export default function StudentDashboard() {
                         {syl.summary && (
                           <p className="mu-unit-full-summary">{syl.summary}</p>
                         )}
-                        <div className="mu-unit-full-foot">
+                        <div className="mu-unit-full-foot mu-syllabus-card-foot">
                           <div className="mu-subject-dir-teacher">
                             <span className="mu-teacher-badge-icon">
                               <UserCheck size={14} strokeWidth={2.1} />
                             </span>
                             <span>{syl.uploaded_by_name || 'Department'}</span>
                           </div>
-                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <div className="mu-card-action-pair">
                             <button
                               type="button"
                               className="mu-btn mu-btn-primary mu-btn-sm"
@@ -1659,6 +1646,8 @@ export default function StudentDashboard() {
         {/* PAGE 1: RECENT / HOME PAGE */}
         {isHomePage && (
           <div key="page-home" className="mu-page-view">
+            <NoticeBanner notices={data?.notices} />
+
             {student && (
               <section className="mu-hero-banner">
                 <div className="mu-flower-rain" aria-hidden="true">
@@ -1714,8 +1703,6 @@ export default function StudentDashboard() {
                 </div>
               </section>
             )}
-
-            <NoticeBanner notices={data?.notices} />
 
             <div className="mu-page-section">
               <div className="mu-term-section-head">

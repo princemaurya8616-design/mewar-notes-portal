@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import OfflineIndicator from './components/OfflineIndicator.jsx';
 import ProtectedRoute from './components/ProtectedRoute.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
+import { UploadProvider } from './context/UploadContext.jsx';
 import ChiefAdminDashboard from './pages/ChiefAdminDashboard.jsx';
 import HodDashboard from './pages/HodDashboard.jsx';
 import StaffLoginPage from './pages/StaffLoginPage.jsx';
@@ -13,8 +14,9 @@ import TeacherDashboard from './pages/TeacherDashboard.jsx';
 export default function App() {
   return (
     <AuthProvider>
-      <OfflineIndicator />
-      <BrowserRouter>
+      <UploadProvider>
+        <OfflineIndicator />
+        <BrowserRouter>
         <Routes>
           {/* Default Public Homepage — Student Login Only */}
           <Route path="/" element={<StudentLoginPage />} />
@@ -69,6 +71,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
+      </UploadProvider>
     </AuthProvider>
   );
 }

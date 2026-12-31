@@ -26,10 +26,11 @@ import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
+import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
-import { uploadFileDirect } from '../utils/fileUpload.js';
+import { prepareFileForUpload, uploadFileDirect } from '../utils/fileUpload.js';
 
 const YEAR_OPTIONS = [
   '1 YEAR',
@@ -59,14 +60,18 @@ const EMPTY_FORM = {
   resourceUrl: '',
 };
 
-async function uploadFileToSupabase(file, departmentCode) {
-  const res = await uploadFileDirect('/teacher/notes/upload', file, {
-    departmentCode,
-  });
+async function uploadFileToSupabase(file, departmentCode, onProgress) {
+  const res = await uploadFileDirect(
+    '/teacher/notes/upload',
+    file,
+    { departmentCode },
+    { onProgress }
+  );
   return res.publicUrl;
 }
 
 export default function TeacherDashboard() {
+  const { startUploadTask } = useUploadManager();
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -144,8 +149,14 @@ export default function TeacherDashboard() {
       },
     });
 
+    const onUploadComplete = () => {
+      scheduleRefresh();
+    };
+    window.addEventListener('mu:upload-complete', onUploadComplete);
+
     return () => {
       if (refreshTimer) clearTimeout(refreshTimer);
+      window.removeEventListener('mu:upload-complete', onUploadComplete);
       unsubscribe();
     };
   }, [loadOverview]);
@@ -223,39 +234,54 @@ export default function TeacherDashboard() {
   const handlePublish = async (e) => {
     e.preventDefault();
     setFeedback({ type: '', text: '' });
-    setPublishing(true);
-    try {
-      let finalResourceUrl = form.resourceUrl.trim();
-      if (selectedFile) {
-        finalResourceUrl = await uploadFileToSupabase(
-          selectedFile,
-          form.departmentCode
-        );
-      }
+    const snapForm = { ...form };
+    const snapFile = selectedFile;
 
-      await apiRequest('/teacher/notes', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...form,
-          resourceUrl: finalResourceUrl,
-        }),
+    // Close modal immediately and run in UploadManager so switching tabs or closing never aborts upload
+    setForm((prev) => ({
+      ...EMPTY_FORM,
+      departmentCode: prev.departmentCode,
+      courseFilter: prev.courseFilter,
+      semester: prev.semester,
+    }));
+    setSelectedFile(null);
+    setPublishModalOpen(false);
+    setPublishing(true);
+
+    try {
+      await startUploadTask({
+        label: snapFile
+          ? `Uploading "${snapForm.title}"`
+          : `Publishing "${snapForm.title}"`,
+        kind: 'note',
+        file: snapFile,
+        execute: async ({ preparedFile, onProgress }) => {
+          let finalResourceUrl = snapForm.resourceUrl.trim();
+          const readyFile = preparedFile || snapFile;
+          if (readyFile) {
+            finalResourceUrl = await uploadFileToSupabase(
+              readyFile,
+              snapForm.departmentCode,
+              onProgress
+            );
+          }
+          return apiRequest('/teacher/notes', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...snapForm,
+              resourceUrl: finalResourceUrl,
+            }),
+          });
+        },
       });
 
       setFeedback({
         type: 'success',
-        text: `Published "${form.title}" for ${form.courseFilter} (${form.semester}).`,
+        text: `Published "${snapForm.title}" for ${snapForm.courseFilter} (${snapForm.semester}).`,
       });
-      setForm((prev) => ({
-        ...EMPTY_FORM,
-        departmentCode: prev.departmentCode,
-        courseFilter: prev.courseFilter,
-        semester: prev.semester,
-      }));
-      setSelectedFile(null);
-      setPublishModalOpen(false);
       await loadOverview({ silent: true });
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      setFeedback({ type: 'error', text: err.message || 'Failed to publish note.' });
     } finally {
       setPublishing(false);
     }
@@ -281,33 +307,48 @@ export default function TeacherDashboard() {
     e.preventDefault();
     if (!editNote) return;
     setFeedback({ type: '', text: '' });
-    setSavingEdit(true);
-    try {
-      let finalResourceUrl = editForm.resourceUrl.trim();
-      if (editFile) {
-        finalResourceUrl = await uploadFileToSupabase(
-          editFile,
-          editForm.departmentCode
-        );
-      }
+    const targetId = editNote.id;
+    const snapEditForm = { ...editForm };
+    const snapEditFile = editFile;
 
-      await apiRequest(`/teacher/notes/${editNote.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          ...editForm,
-          resourceUrl: finalResourceUrl,
-        }),
+    setEditNote(null);
+    setEditFile(null);
+    setSavingEdit(true);
+
+    try {
+      await startUploadTask({
+        label: snapEditFile
+          ? `Updating "${snapEditForm.title}"`
+          : `Saving "${snapEditForm.title}"`,
+        kind: 'note',
+        file: snapEditFile,
+        execute: async ({ preparedFile, onProgress }) => {
+          let finalResourceUrl = snapEditForm.resourceUrl.trim();
+          const readyFile = preparedFile || snapEditFile;
+          if (readyFile) {
+            finalResourceUrl = await uploadFileToSupabase(
+              readyFile,
+              snapEditForm.departmentCode,
+              onProgress
+            );
+          }
+          return apiRequest(`/teacher/notes/${targetId}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              ...snapEditForm,
+              resourceUrl: finalResourceUrl,
+            }),
+          });
+        },
       });
 
       setFeedback({
         type: 'success',
-        text: `Updated "${editForm.title}".`,
+        text: `Updated "${snapEditForm.title}".`,
       });
-      setEditNote(null);
-      setEditFile(null);
       await loadOverview({ silent: true });
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      setFeedback({ type: 'error', text: err.message || 'Failed to update note.' });
     } finally {
       setSavingEdit(false);
     }
@@ -364,9 +405,16 @@ export default function TeacherDashboard() {
   const departments = overview?.departments || [];
   const courseOptions = overview?.courseOptions || ['BCA', 'B.TECH', 'ALL'];
 
+  const unreadChatCount = activeTab === 'chat' ? 0 : realtime.unreadCount || 0;
+
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: MessageSquare,
+      badge: unreadChatCount,
+    },
     {
       id: 'notes',
       label: 'Notes',
@@ -376,24 +424,29 @@ export default function TeacherDashboard() {
     { id: 'profile', label: 'Profile', icon: UserCircle2 },
   ];
 
-  const activeNoticesCount = overview?.notices?.length || 0;
-  const isHomeFullScreen = activeTab === 'home' || activeTab === 'chat';
+  const isHomeFullScreen = activeTab === 'chat';
 
   return (
     <div
       className={`mu-dash-shell has-staff-dock ${
-        isHomeFullScreen ? 'is-fullscreen-chat' : ''
+        isHomeFullScreen ? 'is-fullscreen-chat is-wa-fullscreen' : ''
       }`}
     >
       <DashboardHeader
         subtitle="Faculty Notifications & Notes Portal"
         navItems={navItems}
         activeNav={activeTab}
-        onSelectNav={setActiveTab}
+        onSelectNav={(tab) => {
+          if (tab === 'chat') realtime.markAllSeen?.();
+          setActiveTab(tab);
+        }}
         hideTopNav
-        onOpenNotifications={() => setActiveTab('chat')}
+        onOpenNotifications={() => {
+          realtime.markAllSeen?.();
+          setActiveTab('chat');
+        }}
         isNotificationsActive={activeTab === 'chat'}
-        notificationCount={activeNoticesCount}
+        notificationCount={unreadChatCount}
         onOpenProfile={() => setActiveTab('profile')}
         isProfileActive={activeTab === 'profile'}
       />
@@ -414,7 +467,7 @@ export default function TeacherDashboard() {
           </div>
         )}
 
-        {/* PAGE 1 (DEFAULT HOME): Compose & Department Info */}
+        {/* PAGE 1 (DEFAULT HOME): Received Official Notices */}
         {activeTab === 'home' && (
           <NotificationChatBoard
             departmentCode={overview?.department?.code}
@@ -422,17 +475,21 @@ export default function TeacherDashboard() {
             fullScreen
             mode="home"
             realtimeState={realtime}
-            onOpenChatTab={() => setActiveTab('chat')}
+            onOpenChatTab={() => {
+              realtime.markAllSeen?.();
+              setActiveTab('chat');
+            }}
           />
         )}
 
-        {/* DEDICATED CHAT VIEW: All Staff & Own Messages */}
+        {/* DEDICATED CHAT VIEW: Full-Screen WhatsApp Group Chat */}
         {activeTab === 'chat' && (
           <NotificationChatBoard
             departmentCode={overview?.department?.code}
             departmentName={overview?.department?.name}
             fullScreen
             mode="chat"
+            onBack={() => setActiveTab('home')}
             realtimeState={realtime}
           />
         )}
@@ -771,22 +828,14 @@ export default function TeacherDashboard() {
                         )}
                       </div>
 
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: '0.38rem',
-                          paddingTop: '0.55rem',
-                          borderTop: '1px solid var(--surface-soft)',
-                        }}
-                      >
+                      <div className="mu-note-card-actions">
                         <button
                           type="button"
                           className="mu-btn mu-btn-primary mu-btn-sm"
                           onClick={() => setViewNote(n)}
                         >
                           <Eye size={13} />
-                          View
+                          <span>View</span>
                         </button>
                         <button
                           type="button"
@@ -794,7 +843,7 @@ export default function TeacherDashboard() {
                           onClick={() => openEditModal(n)}
                         >
                           <Edit3 size={13} />
-                          Edit
+                          <span>Edit</span>
                         </button>
                         <button
                           type="button"
@@ -807,6 +856,7 @@ export default function TeacherDashboard() {
                           type="button"
                           className="mu-btn mu-btn-danger mu-btn-sm"
                           onClick={() => handleDeleteNote(n)}
+                          aria-label={`Delete ${n.title}`}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -1015,9 +1065,14 @@ export default function TeacherDashboard() {
                   type="file"
                   accept="*/*"
                   style={{ display: 'none' }}
-                  onChange={(e) =>
-                    setSelectedFile(e.target.files?.[0] || null)
-                  }
+                  onChange={async (e) => {
+                    const picked = e.target.files?.[0] || null;
+                    setSelectedFile(picked);
+                    if (picked) {
+                      const prepared = await prepareFileForUpload(picked).catch(() => null);
+                      if (prepared) setSelectedFile(prepared);
+                    }
+                  }}
                 />
                 {selectedFile && (
                   <button
@@ -1231,7 +1286,14 @@ export default function TeacherDashboard() {
                   type="file"
                   accept="*/*"
                   className="mu-input"
-                  onChange={(e) => setEditFile(e.target.files?.[0] || null)}
+                  onChange={async (e) => {
+                    const picked = e.target.files?.[0] || null;
+                    setEditFile(picked);
+                    if (picked) {
+                      const prepared = await prepareFileForUpload(picked).catch(() => null);
+                      if (prepared) setEditFile(prepared);
+                    }
+                  }}
                 />
               </div>
 

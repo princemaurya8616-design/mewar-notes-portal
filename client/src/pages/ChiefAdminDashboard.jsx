@@ -29,8 +29,14 @@ import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
+import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
+import { subscribePortalRealtime } from '../services/realtimeSocket.js';
+import {
+  prepareFileForUpload,
+  xhrUploadWithProgress,
+} from '../utils/fileUpload.js';
 
 const UNIVERSITY_FACULTIES = [
   {
@@ -108,6 +114,7 @@ function generateStaffCredentials(role, deptCode) {
 }
 
 export default function ChiefAdminDashboard() {
+  const { startUploadTask } = useUploadManager();
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
@@ -183,6 +190,37 @@ export default function ChiefAdminDashboard() {
 
   useEffect(() => {
     loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    let refreshTimer = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        loadOverview();
+      }, 180);
+    };
+
+    const unsubscribe = subscribePortalRealtime({
+      onEvent: (payload) => {
+        if (!payload?.type) return;
+        if (
+          payload.type.startsWith('notice_') ||
+          payload.type === 'staff_updated'
+        ) {
+          scheduleRefresh();
+        }
+      },
+    });
+
+    const onUploadDone = () => scheduleRefresh();
+    window.addEventListener('mu:upload-complete', onUploadDone);
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      window.removeEventListener('mu:upload-complete', onUploadDone);
+      unsubscribe();
+    };
   }, [loadOverview]);
 
   const regenerateCreds = (nextRole = role, nextDept = departmentCode) => {
@@ -323,22 +361,29 @@ export default function ChiefAdminDashboard() {
     setFeedback({ type: '', text: '' });
     setImportSummary(null);
     setImportingExcel(true);
+
+    const fileSnapshot = excelFile;
+    const targetDeptSnapshot = excelTargetDept;
+
     try {
+      const prepared = await prepareFileForUpload(fileSnapshot);
       const formData = new FormData();
-      formData.append('file', excelFile);
-      if (excelTargetDept) {
-        formData.append('targetDepartment', excelTargetDept);
+      formData.append('file', prepared, fileSnapshot.name);
+      if (targetDeptSnapshot) {
+        formData.append('targetDepartment', targetDeptSnapshot);
       }
 
-      const response = await fetch('/api/chief-admin/students/import', {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
+      const data = await startUploadTask({
+        label: fileSnapshot.name,
+        subtitle: 'Importing students & syncing DB',
+        eventType: 'student_excel_import',
+        run: (onProgress) =>
+          xhrUploadWithProgress('/api/chief-admin/students/import', {
+            method: 'POST',
+            formData,
+            onProgress,
+          }),
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Excel import failed.');
-      }
 
       setImportSummary(data.summary);
       setExcelFile(null);
@@ -348,7 +393,7 @@ export default function ChiefAdminDashboard() {
       });
       await Promise.all([loadOverview(), handleSearchStudents()]);
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      setFeedback({ type: 'error', text: err.message || 'Excel import failed.' });
     } finally {
       setImportingExcel(false);
     }
@@ -557,9 +602,16 @@ export default function ChiefAdminDashboard() {
     { id: 'audit', label: 'Audit Logs' },
   ];
 
+  const unreadChatCount = activeTab === 'chat' ? 0 : realtime.unreadCount || 0;
+
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: MessageSquare,
+      badge: unreadChatCount,
+    },
     { id: 'staff', label: 'Staff', icon: UserPlus },
     { id: 'departments', label: 'Depts', icon: Building2 },
     { id: 'manage-departments', label: 'Manage', icon: SlidersHorizontal },
@@ -574,23 +626,29 @@ export default function ChiefAdminDashboard() {
     { id: 'profile', label: 'Profile', icon: UserCircle2 },
   ];
 
-  const isHomeFullScreen = activeTab === 'home' || activeTab === 'chat';
+  const isHomeFullScreen = activeTab === 'chat';
 
   return (
     <div
       className={`mu-dash-shell has-staff-dock ${
-        isHomeFullScreen ? 'is-fullscreen-chat' : ''
+        isHomeFullScreen ? 'is-fullscreen-chat is-wa-fullscreen' : ''
       }`}
     >
       <DashboardHeader
         subtitle="Chief Admin Control Center"
         navItems={navItems}
         activeNav={activeTab}
-        onSelectNav={setActiveTab}
+        onSelectNav={(tab) => {
+          if (tab === 'chat') realtime.markAllSeen?.();
+          setActiveTab(tab);
+        }}
         hideTopNav
-        onOpenNotifications={() => setActiveTab('chat')}
+        onOpenNotifications={() => {
+          realtime.markAllSeen?.();
+          setActiveTab('chat');
+        }}
         isNotificationsActive={activeTab === 'chat'}
-        notificationCount={overview?.notices?.length || 0}
+        notificationCount={unreadChatCount}
         onOpenProfile={() => setActiveTab('profile')}
         isProfileActive={activeTab === 'profile'}
       />
@@ -614,10 +672,14 @@ export default function ChiefAdminDashboard() {
         {activeTab === 'home' && (
           <NotificationChatBoard
             departments={overview?.departments || []}
+            canDraftDepartmentNotice
             fullScreen
             mode="home"
             realtimeState={realtime}
-            onOpenChatTab={() => setActiveTab('chat')}
+            onOpenChatTab={() => {
+              realtime.markAllSeen?.();
+              setActiveTab('chat');
+            }}
             onNoticesChanged={loadOverview}
           />
         )}
@@ -625,8 +687,10 @@ export default function ChiefAdminDashboard() {
         {activeTab === 'chat' && (
           <NotificationChatBoard
             departments={overview?.departments || []}
+            canDraftDepartmentNotice
             fullScreen
             mode="chat"
+            onBack={() => setActiveTab('home')}
             realtimeState={realtime}
             onNoticesChanged={loadOverview}
           />
@@ -1133,7 +1197,20 @@ export default function ChiefAdminDashboard() {
                   type="file"
                   accept=".xlsx,.xls,.csv"
                   style={{ display: 'none' }}
-                  onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
+                  onChange={async (e) => {
+                    const picked = e.target.files?.[0] || null;
+                    if (!picked) {
+                      setExcelFile(null);
+                      return;
+                    }
+                    setExcelFile(picked);
+                    try {
+                      const prepared = await prepareFileForUpload(picked);
+                      if (prepared) setExcelFile(prepared);
+                    } catch {
+                      // Keep original file if browser buffer read fails
+                    }
+                  }}
                 />
 
                 <select

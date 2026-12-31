@@ -11,7 +11,7 @@ export const isSupabaseConfigured = Boolean(
 
 export function validateEnv() {
   if (!isSupabaseConfigured) {
-    console.warn(
+    console.info(
       '[Mewar Notes Portal] Supabase env vars not configured — running with seeded in-memory database.'
     );
   }

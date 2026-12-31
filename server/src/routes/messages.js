@@ -6,8 +6,13 @@ import { resolvePortalActor } from '../middleware/auth.js';
 import {
   broadcastMessageCreated,
   broadcastMessageDeleted,
+  broadcastMessagesSeen,
 } from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
+import {
+  attachSeenCountsToMessages,
+  markMessagesSeenBatch,
+} from '../utils/messageSeen.js';
 import {
   deletePortalMessageWithCompat,
   fetchNoticesWithCompat,
@@ -34,9 +39,12 @@ function optionalSingleFileUpload(req, res, next) {
   }
   return uploadMiddleware.single('file')(req, res, (err) => {
     if (err) {
-      return res
-        .status(400)
-        .json({ error: err.message || 'Invalid file upload.' });
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const message =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'File is larger than the 25 MB upload limit.'
+          : err.message || 'Invalid file upload.';
+      return res.status(status).json({ error: message });
     }
     return next();
   });
@@ -114,6 +122,8 @@ router.get('/', async (req, res) => {
     if (msgErr) throw msgErr;
     if (noticeErr) throw noticeErr;
 
+    const enrichedMessages = await attachSeenCountsToMessages(messages || []);
+
     const canPost =
       actor.userType === 'staff' &&
       ['chief_admin', 'hod', 'teacher'].includes(actor.role);
@@ -129,12 +139,58 @@ router.get('/', async (req, res) => {
       canPost,
       canSendNotice: actor.role === 'hod' || actor.role === 'chief_admin',
       canSendEmergency: actor.role === 'hod' || actor.role === 'chief_admin',
-      messages: messages || [],
+      messages: enrichedMessages,
       notices: notices || [],
     });
   } catch (err) {
     console.error('Get messages error:', err?.message || err);
     return res.status(500).json({ error: 'Failed to load messages.' });
+  }
+});
+
+/**
+ * POST /api/messages/seen
+ * Records read receipts for the current student or staff viewer and broadcasts updated seen counts live.
+ */
+router.post('/seen', async (req, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.messageIds) ? req.body.messageIds : [];
+    if (rawIds.length === 0) {
+      return res.json({ counts: {} });
+    }
+
+    const actor = req.actor;
+    const deptCode = actor.departmentCode || 'GEN';
+    const isChief = actor.role === 'chief_admin';
+
+    const { data: scopedMessages } = await fetchPortalMessagesWithCompat({
+      departmentCode: deptCode,
+      includeChiefAll: isChief,
+    });
+
+    const allowedSet = new Set((scopedMessages || []).map((m) => m.id));
+    const validIds = rawIds.filter(
+      (id) => typeof id === 'string' && allowedSet.has(id)
+    );
+
+    if (validIds.length === 0) {
+      return res.json({ counts: {} });
+    }
+
+    const counts = await markMessagesSeenBatch({
+      actor,
+      messageIds: validIds,
+      messages: scopedMessages || [],
+    });
+
+    if (Object.keys(counts).length > 0) {
+      broadcastMessagesSeen(counts);
+    }
+
+    return res.json({ counts });
+  } catch (err) {
+    console.error('Mark messages seen error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to update read receipts.' });
   }
 });
 
@@ -323,7 +379,8 @@ router.post('/', optionalSingleFileUpload, async (req, res) => {
 
     if (error) throw error;
 
-    broadcastMessageCreated(created);
+    const createdWithSeen = { ...created, seen_count: 0 };
+    broadcastMessageCreated(createdWithSeen);
 
     await recordAuditLog({
       actorStaffId: req.actor.id,
@@ -342,7 +399,7 @@ router.post('/', optionalSingleFileUpload, async (req, res) => {
       },
     });
 
-    return res.status(201).json({ message: created });
+    return res.status(201).json({ message: createdWithSeen });
   } catch (err) {
     console.error('Send portal message error:', err?.message || err);
     return res

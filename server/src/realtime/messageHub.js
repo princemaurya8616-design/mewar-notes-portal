@@ -151,6 +151,19 @@ export function broadcastMessageDeleted(id, departmentCode = null) {
   }
 }
 
+export function broadcastMessagesSeen(counts = {}) {
+  if (!counts || Object.keys(counts).length === 0) return;
+  const payload = JSON.stringify({
+    type: 'messages_seen',
+    counts,
+  });
+  for (const client of clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(payload);
+    }
+  }
+}
+
 export function broadcastNoticeCreated(notice) {
   const payload = JSON.stringify({ type: 'notice_created', notice });
   for (const client of clients) {
