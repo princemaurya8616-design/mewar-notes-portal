@@ -74,6 +74,8 @@ router.get('/overview', async (req, res) => {
         .select(
           'id, actor_login_id, actor_role, action, target_id, metadata, created_at'
         )
+        .neq('action', '__PORTAL_CHAT_MESSAGE__')
+        .neq('action', '__PORTAL_NOTICE__')
         .order('created_at', { ascending: false })
         .limit(25),
       fetchNoticesWithCompat({

@@ -25,10 +25,36 @@ import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NoticeBanner from '../components/NoticeBanner.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
+import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
 
 const DASH_CACHE_TTL_MS = 3 * 60 * 1000;
+
+function getNotifSeenKey(murId) {
+  return `mu_student_notif_seen_${murId || 'guest'}`;
+}
+
+function readNotifSeenTs(murId) {
+  try {
+    const raw = localStorage.getItem(getNotifSeenKey(murId));
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return Date.now() - 24 * 60 * 60 * 1000;
+}
+
+function writeNotifSeenTs(murId, ts) {
+  try {
+    localStorage.setItem(getNotifSeenKey(murId), String(ts));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function getCacheKey(murId) {
   return `mu_student_dash_v1_${murId || 'active'}`;
@@ -464,8 +490,17 @@ export default function StudentDashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNote, setSelectedNote] = useState(null);
 
+  const realtime = useRealtimeMessages();
+  const [lastSeenNotifTs, setLastSeenNotifTs] = useState(() =>
+    readNotifSeenTs(authUser?.murId)
+  );
+
   const searchInputRef = useRef(null);
   const contentScrollRef = useRef(null);
+
+  useEffect(() => {
+    setLastSeenNotifTs(readNotifSeenTs(authUser?.murId));
+  }, [authUser?.murId]);
 
   const scrollToTop = useCallback(() => {
     contentScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -819,6 +854,9 @@ export default function StudentDashboard() {
   };
 
   const handleOpenNotificationsPage = () => {
+    const nowTs = Date.now();
+    setLastSeenNotifTs(nowTs);
+    writeNotifSeenTs(authUser?.murId, nowTs);
     setIsSearchPage(false);
     setIsSyllabusPage(false);
     setSelectedSyllabusYear(null);
@@ -923,6 +961,73 @@ export default function StudentDashboard() {
     }
   };
 
+  const student = data?.student || authUser;
+  const department = data?.department;
+  const studentDeptCode = student?.departmentCode || '';
+
+  const mergedActiveNotices = useMemo(() => {
+    const map = new Map();
+    const nowMs = Date.now();
+    const pushNotice = (n) => {
+      if (!n || !n.id) return;
+      if (n.expires_at && new Date(n.expires_at).getTime() <= nowMs) return;
+      if (
+        studentDeptCode &&
+        n.department_code &&
+        n.department_code !== studentDeptCode
+      ) {
+        return;
+      }
+      map.set(n.id, n);
+    };
+    (data?.notices || []).forEach(pushNotice);
+    (realtime.notices || []).forEach(pushNotice);
+    return Array.from(map.values());
+  }, [data?.notices, realtime.notices, studentDeptCode]);
+
+  const unreadMessageCount = useMemo(() => {
+    if (isNotificationsPage) return 0;
+    let count = 0;
+    for (const msg of realtime.messages || []) {
+      if (
+        studentDeptCode &&
+        msg.department_code &&
+        msg.department_code !== studentDeptCode
+      ) {
+        continue;
+      }
+      const ts = new Date(msg.created_at).getTime();
+      if (Number.isFinite(ts) && ts > lastSeenNotifTs) {
+        count += 1;
+      }
+    }
+    for (const notice of mergedActiveNotices) {
+      const ts = new Date(notice.created_at).getTime();
+      if (Number.isFinite(ts) && ts > lastSeenNotifTs) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [
+    isNotificationsPage,
+    realtime.messages,
+    mergedActiveNotices,
+    studentDeptCode,
+    lastSeenNotifTs,
+  ]);
+
+  const rtMessageTotal = realtime.messages?.length || 0;
+  const rtNoticeTotal = mergedActiveNotices.length;
+  useEffect(() => {
+    if (!isNotificationsPage) return;
+    const nowTs = Date.now();
+    setLastSeenNotifTs((prev) => {
+      const next = Math.max(prev, nowTs);
+      writeNotifSeenTs(authUser?.murId, next);
+      return next;
+    });
+  }, [isNotificationsPage, rtMessageTotal, rtNoticeTotal, authUser?.murId]);
+
   if (loading && !data) {
     return (
       <div className="mu-dash-shell mu-student-float-shell">
@@ -931,12 +1036,6 @@ export default function StudentDashboard() {
       </div>
     );
   }
-
-  const student = data?.student || authUser;
-  const department = data?.department;
-  const activeNoticesCount = (data?.notices || []).filter(
-    (n) => new Date(n.expires_at).getTime() > Date.now()
-  ).length;
 
   const isHomePage =
     !isSearchPage &&
@@ -1108,7 +1207,11 @@ export default function StudentDashboard() {
             : 'Academic Years';
 
   return (
-    <div className="mu-dash-shell mu-student-shell">
+    <div
+      className={`mu-dash-shell mu-student-shell ${
+        isNotificationsPage ? 'is-fullscreen-chat' : ''
+      }`}
+    >
       <DashboardHeader
         subtitle="Student Academic Notes Dashboard"
         onOpenSearch={handleOpenSearchPage}
@@ -1127,10 +1230,23 @@ export default function StudentDashboard() {
         }}
         onOpenNotifications={handleOpenNotificationsPage}
         isNotificationsActive={isNotificationsPage}
-        notificationCount={activeNoticesCount}
+        notificationCount={unreadMessageCount}
       />
 
-      <main className="mu-dash-container mu-student-float-main">
+      <main
+        className={`mu-dash-container mu-student-float-main ${
+          isNotificationsPage ? 'is-fullscreen-chat' : ''
+        }`}
+      >
+        {isNotificationsPage ? (
+          <NotificationChatBoard
+            departmentCode={student?.departmentCode}
+            departmentName={department?.name}
+            fullScreen
+            onBack={handleBackStep}
+            realtimeState={realtime}
+          />
+        ) : (
         <div className="mu-student-desktop-grid">
           {/* Desktop-Only Left Sidebar (Replaces Bottom Dock on Desktop) */}
           <aside
@@ -1273,35 +1389,6 @@ export default function StudentDashboard() {
                 <span>{error}</span>
               </div>
             )}
-
-            {/* DEDICATED NOTIFICATIONS & LIVE DEPARTMENT MESSAGES PAGE (TOP HEADER BELL ONLY) */}
-        {isNotificationsPage && (
-          <div key="page-notifications" className="mu-page-view">
-            <div className="mu-page-hero-strip mu-slim-head-card">
-              <div className="mu-slim-head-top">
-                <button
-                  type="button"
-                  className="mu-page-back-pill"
-                  onClick={handleBackStep}
-                  aria-label="Back to Recent"
-                >
-                  <ArrowLeft size={16} strokeWidth={2.3} />
-                </button>
-                <div className="mu-slim-head-title-wrap">
-                  <h2>Department Notifications & Live Updates</h2>
-                </div>
-                <span className="mu-slim-head-term">
-                  {student?.departmentCode || 'DEPT'} • View-Only
-                </span>
-              </div>
-            </div>
-
-            <NotificationChatBoard
-              departmentCode={student?.departmentCode}
-              departmentName={department?.name}
-            />
-          </div>
-        )}
 
             {/* DEDICATED COURSE SYLLABUS PAGE (DYNAMIC DURATION YEARS + MULTI-FORMAT DOWNLOADS) */}
         {isSyllabusPage && (
@@ -1836,9 +1923,11 @@ export default function StudentDashboard() {
             </div>
           </div>
         </div>
+        )}
       </main>
 
-      {/* Morphing Bottom Floating Pill Dock (Mobile Only) */}
+      {/* Morphing Bottom Floating Pill Dock (Mobile Only — Hidden in Full-Screen Chat) */}
+      {!isNotificationsPage && (
       <div className="mu-float-dock-wrap mu-mobile-only">
         <nav
           key={dockLevelKey}
@@ -1948,6 +2037,7 @@ export default function StudentDashboard() {
           )}
         </nav>
       </div>
+      )}
 
       <NoteViewerModal
         note={selectedNote}

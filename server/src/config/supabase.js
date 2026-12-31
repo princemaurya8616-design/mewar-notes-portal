@@ -16,23 +16,26 @@ let realAdmin = null;
 let realAnon = null;
 
 if (isSupabaseConfigured) {
-  realAdmin = createClient(env.supabaseUrl, env.supabaseServiceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-  realAnon = createClient(env.supabaseUrl, env.supabaseAnonKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-
-  // Probe connectivity with a short timeout; fall back to seeded in-memory DB if unreachable
   try {
+    if (!/^https?:\/\//i.test(env.supabaseUrl)) {
+      throw new Error('SUPABASE_URL must start with http:// or https://');
+    }
+    realAdmin = createClient(env.supabaseUrl, env.supabaseServiceRoleKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+      },
+    });
+    realAnon = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+      },
+    });
+
+    // Probe connectivity with a short timeout; fall back to seeded in-memory DB if unreachable
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 1800);
     const probe = await realAdmin
       .from('system_bootstrap_state')
       .select('id')
@@ -50,14 +53,14 @@ if (isSupabaseConfigured) {
         probe.error.code === 'PGRST205'
       ) {
         console.warn(
-          `[AI Studio] Supabase unavailable (${msg || probe.error.code}) — using seeded in-memory database.`
+          `[Mewar Notes Portal] Supabase unavailable (${msg || probe.error.code}) — using seeded in-memory database.`
         );
         useMock = true;
       }
     }
   } catch (err) {
     console.warn(
-      `[AI Studio] Supabase probe failed (${err?.message || err}) — using seeded in-memory database.`
+      `[Mewar Notes Portal] Supabase initialization failed (${err?.message || err}) — using seeded in-memory database.`
     );
     useMock = true;
   }

@@ -21,6 +21,11 @@ function readChatCache() {
 
 function writeChatCache(payload) {
   try {
+    const serializableMessages = (payload.messages || [])
+      .filter((m) => !m._optimistic)
+      .slice(-60)
+      .map(({ _clientKey, _localPreviewUrl, ...rest }) => rest);
+
     sessionStorage.setItem(
       CHAT_CACHE_KEY,
       JSON.stringify({
@@ -28,7 +33,7 @@ function writeChatCache(payload) {
         canPost: Boolean(payload.canPost),
         canSendNotice: Boolean(payload.canSendNotice),
         canSendEmergency: Boolean(payload.canSendEmergency),
-        messages: (payload.messages || []).slice(-60),
+        messages: serializableMessages,
         notices: payload.notices || [],
       })
     );
@@ -41,7 +46,7 @@ function mergeByIdSorted(list, incoming, sortKey = 'created_at', ascending = tru
   if (!incoming || !incoming.id) return list;
   const exists = list.some((item) => item.id === incoming.id);
   const next = exists
-    ? list.map((item) => (item.id === incoming.id ? incoming : item))
+    ? list.map((item) => (item.id === incoming.id ? { ...item, ...incoming } : item))
     : [...list, incoming];
 
   return next.sort((a, b) => {
@@ -51,13 +56,53 @@ function mergeByIdSorted(list, incoming, sortKey = 'created_at', ascending = tru
   });
 }
 
+function isMatchingPendingOptimistic(optItem, serverMsg) {
+  if (!optItem?._optimistic || !serverMsg) return false;
+  if (optItem.sender_staff_id !== serverMsg.sender_staff_id) return false;
+  if ((optItem.attachment_name || '') !== (serverMsg.attachment_name || '')) return false;
+  if ((optItem.body || '') !== (serverMsg.body || '')) return false;
+  const dt = Math.abs(
+    new Date(serverMsg.created_at || 0).getTime() -
+      new Date(optItem.created_at || 0).getTime()
+  );
+  return dt < 30000;
+}
+
+function reconcileIncomingMessage(list, serverMsg, explicitTempId = null) {
+  if (!serverMsg?.id) return list;
+
+  // Check if server message is already in list (preserve its stable _clientKey / _localPreviewUrl)
+  const existingConfirmed = list.find((m) => m.id === serverMsg.id);
+  const matchedPending =
+    (explicitTempId && list.find((m) => m.id === explicitTempId)) ||
+    list.find((m) => isMatchingPendingOptimistic(m, serverMsg));
+
+  const mergedMsg = {
+    ...serverMsg,
+    ...(existingConfirmed?._clientKey ? { _clientKey: existingConfirmed._clientKey } : {}),
+    ...(existingConfirmed?._localPreviewUrl
+      ? { _localPreviewUrl: existingConfirmed._localPreviewUrl }
+      : {}),
+    ...(matchedPending?._clientKey ? { _clientKey: matchedPending._clientKey } : {}),
+    ...(matchedPending?._localPreviewUrl
+      ? { _localPreviewUrl: matchedPending._localPreviewUrl }
+      : {}),
+    _optimistic: false,
+  };
+
+  const filtered = matchedPending
+    ? list.filter((m) => m.id !== matchedPending.id)
+    : list;
+
+  return mergeByIdSorted(filtered, mergedMsg, 'created_at', true);
+}
+
 async function postMessageWithRetry(requestInit) {
   try {
     return await apiRequest('/messages', requestInit);
   } catch (err) {
-    // Retry once on transient mobile network / fetch interruption
     if (err instanceof TypeError || /failed to fetch/i.test(err?.message || '')) {
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 240));
       return apiRequest('/messages', requestInit);
     }
     throw err;
@@ -82,7 +127,11 @@ export function useRealtimeMessages() {
 
   const mountedRef = useRef(true);
   const actorRef = useRef(actor);
+  const noticesRef = useRef(notices);
+  const capsRef = useRef({ canPost, canSendNotice, canSendEmergency });
   actorRef.current = actor;
+  noticesRef.current = notices;
+  capsRef.current = { canPost, canSendNotice, canSendEmergency };
 
   const refresh = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -93,7 +142,35 @@ export function useRealtimeMessages() {
       setCanPost(Boolean(res.canPost));
       setCanSendNotice(Boolean(res.canSendNotice));
       setCanSendEmergency(Boolean(res.canSendEmergency));
-      setMessages(res.messages || []);
+      setMessages((prev) => {
+        const pendingOptimistics = prev.filter((m) => m._optimistic);
+        const byId = new Map(
+          prev
+            .filter((m) => !m._optimistic)
+            .map((m) => [m.id, m])
+        );
+        const hydratedServer = (res.messages || []).map((srv) => {
+          const old = byId.get(srv.id);
+          return old
+            ? {
+                ...srv,
+                ...(old._clientKey ? { _clientKey: old._clientKey } : {}),
+                ...(old._localPreviewUrl
+                  ? { _localPreviewUrl: old._localPreviewUrl }
+                  : {}),
+              }
+            : srv;
+        });
+        const remainingPending = pendingOptimistics.filter(
+          (opt) =>
+            !hydratedServer.some((srv) => isMatchingPendingOptimistic(opt, srv))
+        );
+        return [...hydratedServer, ...remainingPending].sort(
+          (a, b) =>
+            new Date(a.created_at || 0).getTime() -
+            new Date(b.created_at || 0).getTime()
+        );
+      });
       setNotices(res.notices || []);
       setError('');
       writeChatCache(res);
@@ -113,22 +190,44 @@ export function useRealtimeMessages() {
       onStatus: (status) => {
         if (mountedRef.current) setWsStatus(status);
       },
+      onReconnect: () => {
+        if (mountedRef.current) {
+          refresh({ silent: true });
+        }
+      },
       onEvent: (payload) => {
         if (!mountedRef.current || !payload) return;
         if (payload.type === 'message_created' && payload.message) {
-          setMessages((prev) =>
-            mergeByIdSorted(prev, payload.message, 'created_at', true)
-          );
+          setMessages((prev) => {
+            const next = reconcileIncomingMessage(prev, payload.message);
+            writeChatCache({
+              actor: actorRef.current,
+              ...capsRef.current,
+              messages: next,
+              notices: noticesRef.current,
+            });
+            return next;
+          });
           return;
         }
         if (payload.type === 'message_deleted' && payload.id) {
-          setMessages((prev) => prev.filter((m) => m.id !== payload.id));
+          setMessages((prev) => {
+            const next = prev.filter((m) => m.id !== payload.id);
+            writeChatCache({
+              actor: actorRef.current,
+              ...capsRef.current,
+              messages: next,
+              notices: noticesRef.current,
+            });
+            return next;
+          });
           return;
         }
         if (payload.type === 'notice_created' && payload.notice) {
-          setNotices((prev) =>
-            mergeByIdSorted(prev, payload.notice, 'created_at', false)
-          );
+          setNotices((prev) => {
+            const next = mergeByIdSorted(prev, payload.notice, 'created_at', false);
+            return next;
+          });
           return;
         }
         if (payload.type === 'notice_deleted' && payload.id) {
@@ -161,6 +260,8 @@ export function useRealtimeMessages() {
 
       const optimisticMsg = {
         id: tempId,
+        _clientKey: tempId,
+        _localPreviewUrl: localPreviewUrl,
         _optimistic: true,
         department_code: departmentCode || currentActor?.departmentCode || null,
         sender_staff_id: currentActor?.id || 'me',
@@ -213,8 +314,14 @@ export function useRealtimeMessages() {
 
         if (res?.message) {
           setMessages((prev) => {
-            const withoutTemp = prev.filter((m) => m.id !== tempId);
-            return mergeByIdSorted(withoutTemp, res.message, 'created_at', true);
+            const next = reconcileIncomingMessage(prev, res.message, tempId);
+            writeChatCache({
+              actor: actorRef.current,
+              ...capsRef.current,
+              messages: next,
+              notices: noticesRef.current,
+            });
+            return next;
           });
         } else {
           setMessages((prev) => prev.filter((m) => m.id !== tempId));
@@ -223,19 +330,26 @@ export function useRealtimeMessages() {
         return res?.message;
       } catch (err) {
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
-        throw err;
-      } finally {
         if (localPreviewUrl && typeof URL !== 'undefined') {
-          // Slight delay avoids thumbnail flicker while remote image loads
-          setTimeout(() => URL.revokeObjectURL(localPreviewUrl), 1500);
+          URL.revokeObjectURL(localPreviewUrl);
         }
+        throw err;
       }
     },
     []
   );
 
   const deleteMessage = useCallback(async (id) => {
-    setMessages((prev) => prev.filter((m) => m.id !== id));
+    setMessages((prev) => {
+      const next = prev.filter((m) => m.id !== id);
+      writeChatCache({
+        actor: actorRef.current,
+        ...capsRef.current,
+        messages: next,
+        notices: noticesRef.current,
+      });
+      return next;
+    });
     await apiRequest(`/messages/${id}`, { method: 'DELETE' });
   }, []);
 

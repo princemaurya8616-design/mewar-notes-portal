@@ -1,4 +1,5 @@
 import { WebSocket, WebSocketServer } from 'ws';
+import { isAllowedAppOrigin } from '../config/env.js';
 import { resolvePortalActor } from '../middleware/auth.js';
 
 const clients = new Set();
@@ -25,12 +26,28 @@ function canClientReceiveMessage(actor, message) {
 export function attachRealtimeServer(httpServer) {
   if (wss) return wss;
 
-  wss = new WebSocketServer({ noServer: true });
+  wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
 
   httpServer.on('upgrade', async (req, socket, head) => {
     try {
       const urlPath = (req.url || '').split('?')[0];
       if (urlPath !== '/ws/messages') {
+        return;
+      }
+
+      const origin = req.headers.origin;
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      if (
+        secFetchSite === 'cross-site' ||
+        (origin &&
+          !isAllowedAppOrigin(
+            origin,
+            req.headers.host,
+            req.headers['x-forwarded-host']
+          ))
+      ) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
         return;
       }
 
@@ -59,8 +76,21 @@ export function attachRealtimeServer(httpServer) {
         type: 'connected',
         role: ws.actor?.role,
         departmentCode: ws.actor?.departmentCode || null,
+        serverTime: Date.now(),
       })
     );
+
+    ws.on('message', (raw) => {
+      ws.isAlive = true;
+      try {
+        const msg = JSON.parse(String(raw || ''));
+        if (msg?.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+      } catch {
+        // Ignore non-JSON frames
+      }
+    });
 
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -85,7 +115,7 @@ export function attachRealtimeServer(httpServer) {
       client.isAlive = false;
       client.ping();
     }
-  }, 30000);
+  }, 15000);
 
   wss.on('close', () => clearInterval(heartbeat));
   return wss;

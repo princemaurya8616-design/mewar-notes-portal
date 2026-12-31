@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
   Building2,
   CheckCheck,
   Clock,
@@ -17,8 +18,6 @@ import {
   Send,
   ShieldCheck,
   Trash2,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
@@ -187,6 +186,52 @@ function formatDateDivider(iso) {
   });
 }
 
+function ChatMediaImage({ remoteUrl, localPreviewUrl, alt, onPreviewClick }) {
+  const [displaySrc, setDisplaySrc] = useState(() => localPreviewUrl || remoteUrl);
+
+  useEffect(() => {
+    if (!remoteUrl || remoteUrl.startsWith('blob:')) {
+      if (localPreviewUrl) setDisplaySrc(localPreviewUrl);
+      return undefined;
+    }
+
+    if (!localPreviewUrl) {
+      setDisplaySrc(remoteUrl);
+      return undefined;
+    }
+
+    // Keep displaying localPreviewUrl seamlessly until remoteUrl finishes downloading
+    let cancelled = false;
+    const preloader = new Image();
+    preloader.referrerPolicy = 'no-referrer';
+    preloader.onload = () => {
+      if (!cancelled) {
+        setDisplaySrc(remoteUrl);
+      }
+    };
+    preloader.src = remoteUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [remoteUrl, localPreviewUrl]);
+
+  return (
+    <img
+      src={displaySrc || remoteUrl || localPreviewUrl}
+      alt={alt || 'Shared photo'}
+      className="mu-wa-image"
+      referrerPolicy="no-referrer"
+      onClick={() =>
+        onPreviewClick?.({
+          src: remoteUrl && !remoteUrl.startsWith('blob:') ? remoteUrl : displaySrc,
+          name: alt || 'Shared photo',
+        })
+      }
+    />
+  );
+}
+
 function WhatsAppFeedSkeleton() {
   return (
     <div className="mu-wa-skel-list" aria-busy="true" aria-label="Loading messages">
@@ -219,12 +264,27 @@ function WhatsAppFeedSkeleton() {
   );
 }
 
-export default function NotificationChatBoard({
+export default function NotificationChatBoard(props) {
+  if (props.realtimeState) {
+    return <NotificationChatBoardInner {...props} realtime={props.realtimeState} />;
+  }
+  return <NotificationChatBoardLive {...props} />;
+}
+
+function NotificationChatBoardLive(props) {
+  const realtime = useRealtimeMessages();
+  return <NotificationChatBoardInner {...props} realtime={realtime} />;
+}
+
+function NotificationChatBoardInner({
   departmentCode,
   departmentName,
   canDraftDepartmentNotice = false,
   departments = [],
   onNoticesChanged,
+  fullScreen = false,
+  onBack,
+  realtime,
 }) {
   const {
     actor,
@@ -234,13 +294,12 @@ export default function NotificationChatBoard({
     notices,
     loading,
     error,
-    wsStatus,
     refresh,
     sendMessage,
     deleteMessage,
     mergeNotice,
     removeNotice,
-  } = useRealtimeMessages();
+  } = realtime;
 
   const [body, setBody] = useState('');
   const [showLinkInput, setShowLinkInput] = useState(false);
@@ -256,6 +315,7 @@ export default function NotificationChatBoard({
   const [searchOpen, setSearchOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState('');
   const [searchingSkeleton, setSearchingSkeleton] = useState(false);
+  const [noticesExpanded, setNoticesExpanded] = useState(false);
 
   // HOD Notice Modal state
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
@@ -458,16 +518,15 @@ export default function NotificationChatBoard({
       ? `${activeDeptCode} Department Channel`
       : 'Mewar University Official Channel';
 
-  const channelSubtitle =
-    wsStatus === 'live'
-      ? canPost
-        ? 'live • instant broadcasts, photos, files & links'
-        : 'live • official faculty & HOD announcements'
-      : 'connecting live channel...';
+  const channelSubtitle = canPost
+    ? 'Official announcements, photos, files & links'
+    : 'Official faculty & HOD announcements (View-only)';
+
+  const hasEmergencyNotice = filteredNotices.some((n) => n.is_emergency);
 
   return (
-    <div className="mu-chat-board">
-      {filteredNotices.length > 0 && (
+    <div className={`mu-chat-board ${fullScreen ? 'is-fullscreen' : ''}`}>
+      {!fullScreen && filteredNotices.length > 0 && (
         <NoticeBanner
           notices={filteredNotices}
           onDeleteNotice={canDraftDepartmentNotice ? handleDeleteDeptNotice : undefined}
@@ -477,38 +536,36 @@ export default function NotificationChatBoard({
         />
       )}
 
-      <section className="mu-wa-shell" aria-label="Department WhatsApp Channel">
-        {/* Authentic WhatsApp Top Bar */}
+      <section
+        className={`mu-wa-shell ${fullScreen ? 'is-fullscreen' : ''}`}
+        aria-label="Department Official Channel"
+      >
+        {/* Top Bar */}
         <header className="mu-wa-topbar">
           <div className="mu-wa-topbar-left">
+            {onBack && (
+              <button
+                type="button"
+                className="mu-wa-icon-btn mu-wa-back-btn"
+                onClick={onBack}
+                aria-label="Back to notes"
+                title="Back"
+              >
+                <ArrowLeft size={19} />
+              </button>
+            )}
             <div className="mu-wa-avatar" aria-hidden="true">
               {activeDeptCode ? <Building2 size={19} /> : <Megaphone size={19} />}
             </div>
             <div className="mu-wa-channel-meta">
               <h3 className="mu-wa-channel-title">{channelTitle}</h3>
               <div className="mu-wa-channel-sub">
-                <span
-                  className={`mu-wa-dot ${wsStatus === 'live' ? 'is-live' : ''}`}
-                />
                 <span>{channelSubtitle}</span>
               </div>
             </div>
           </div>
 
           <div className="mu-wa-topbar-actions">
-            <span
-              className={`mu-wa-live-chip ${wsStatus === 'live' ? 'is-live' : ''}`}
-              title={
-                wsStatus === 'live'
-                  ? 'Real-time WebSocket connected'
-                  : 'Reconnecting live channel'
-              }
-            >
-              {wsStatus === 'live' ? <Wifi size={13} /> : <WifiOff size={13} />}
-              <span className="mu-desktop-only">
-                {wsStatus === 'live' ? 'Live' : 'Sync'}
-              </span>
-            </span>
 
             <button
               type="button"
@@ -599,7 +656,50 @@ export default function NotificationChatBoard({
           </div>
         )}
 
-        {/* WhatsApp Tinted Wallpaper Message Canvas */}
+        {fullScreen && filteredNotices.length > 0 && (
+          <div className="mu-wa-notice-bar-wrap">
+            <button
+              type="button"
+              className={`mu-wa-notice-toggle ${
+                hasEmergencyNotice ? 'is-emergency' : ''
+              }`}
+              onClick={() => setNoticesExpanded((v) => !v)}
+              aria-expanded={noticesExpanded}
+            >
+              {hasEmergencyNotice ? (
+                <AlertTriangle size={14} />
+              ) : (
+                <Megaphone size={14} />
+              )}
+              <span>
+                {filteredNotices.length} Active Notice
+                {filteredNotices.length > 1 ? 's' : ''}
+                {filteredNotices[0]?.title ? ` • ${filteredNotices[0].title}` : ''}
+              </span>
+              <span className="mu-wa-notice-toggle-cta">
+                {noticesExpanded ? 'Hide' : 'View'}
+              </span>
+            </button>
+
+            {noticesExpanded && (
+              <div className="mu-wa-notice-drawer">
+                <NoticeBanner
+                  notices={filteredNotices}
+                  onDeleteNotice={
+                    canDraftDepartmentNotice ? handleDeleteDeptNotice : undefined
+                  }
+                  canDeletePredicate={(n) =>
+                    Boolean(
+                      n.department_code && n.department_code === activeDeptCode
+                    )
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Channel Message Canvas */}
         <div className="mu-wa-wallpaper" ref={feedRef}>
           {(loading && messages.length === 0) || searchingSkeleton ? (
             <WhatsAppFeedSkeleton />
@@ -642,7 +742,7 @@ export default function NotificationChatBoard({
                 !previewLink;
 
               return (
-                <React.Fragment key={msg.id}>
+                <React.Fragment key={msg._clientKey || msg.id}>
                   {showDateDivider && (
                     <div className="mu-wa-date-row">
                       <span className="mu-wa-date-chip">
@@ -702,17 +802,11 @@ export default function NotificationChatBoard({
                     {/* Photo Attachment */}
                     {safeAttachment && msg.attachment_kind === 'image' && (
                       <div className="mu-wa-media-wrap">
-                        <img
-                          src={safeAttachment}
+                        <ChatMediaImage
+                          remoteUrl={safeAttachment}
+                          localPreviewUrl={msg._localPreviewUrl}
                           alt={msg.attachment_name || 'Shared photo'}
-                          className="mu-wa-image"
-                          referrerPolicy="no-referrer"
-                          onClick={() =>
-                            setLightboxImage({
-                              src: safeAttachment,
-                              name: msg.attachment_name || 'Shared photo',
-                            })
-                          }
+                          onPreviewClick={setLightboxImage}
                         />
                         {isImageOnly && (
                           <div className="mu-wa-media-time-overlay">

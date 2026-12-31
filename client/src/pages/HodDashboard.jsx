@@ -11,6 +11,7 @@ import {
   EyeOff,
   FilePlus2,
   GraduationCap,
+  Home,
   KeyRound,
   Layers,
   Paperclip,
@@ -20,6 +21,7 @@ import {
   Trash2,
   UploadCloud,
   UserCheck,
+  UserCircle2,
   UserPlus,
   Users,
   X,
@@ -28,6 +30,7 @@ import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
@@ -471,7 +474,7 @@ export default function HodDashboard() {
   const isSelfTeacher = Boolean(profile?.isTeacher);
 
   const navItems = [
-    { id: 'home', label: 'WhatsApp Home' },
+    { id: 'home', label: 'Home' },
     {
       id: 'teachers',
       label: `Faculty Roster (${overview?.stats?.departmentTeachers ?? 0})`,
@@ -479,66 +482,47 @@ export default function HodDashboard() {
     { id: 'notes', label: `Notes Manager (${overview?.notes?.length || 0})` },
   ];
 
+  const dockItems = [
+    { id: 'home', label: 'Home', icon: Home },
+    {
+      id: 'teachers',
+      label: 'Faculty',
+      icon: Users,
+      badge: overview?.stats?.departmentTeachers ?? 0,
+    },
+    {
+      id: 'notes',
+      label: 'Notes',
+      icon: BookOpen,
+      badge: overview?.notes?.length || 0,
+    },
+    { id: 'profile', label: 'Profile', icon: UserCircle2 },
+  ];
+
   const activeNoticesCount = overview?.notices?.length || 0;
+  const isHomeFullScreen = activeTab === 'home';
 
   return (
-    <div className="mu-dash-shell">
+    <div
+      className={`mu-dash-shell has-staff-dock ${
+        isHomeFullScreen ? 'is-fullscreen-chat' : ''
+      }`}
+    >
       <DashboardHeader
         subtitle="Head of Department (HOD) Console"
         navItems={navItems}
         activeNav={activeTab}
         onSelectNav={setActiveTab}
+        hideTopNav
         onOpenNotifications={() => setActiveTab('home')}
         isNotificationsActive={activeTab === 'home'}
         notificationCount={activeNoticesCount}
+        onOpenProfile={() => setActiveTab('profile')}
+        isProfileActive={activeTab === 'profile'}
       />
 
-      <main className="mu-dash-container">
-        {activeTab !== 'home' && (
-          <section className="mu-hero-banner">
-            <div>
-              <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-                Head of Department{isSelfTeacher ? ' • Teaching Faculty' : ''}
-              </span>
-              <h2 className="font-serif">{profile?.displayName || 'HOD'}</h2>
-              <div className="mu-hero-meta">
-                <span className="mu-hero-chip">
-                  <Building2 size={14} />
-                  Department: {dept?.name} ({dept?.code})
-                </span>
-                <span className="mu-hero-chip">Login ID: {profile?.loginId}</span>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="mu-self-teacher-btn"
-                onClick={jumpToSyllabusUpload}
-              >
-                <BookMarked size={16} />
-                <span>Upload Syllabus</span>
-              </button>
-              <button
-                type="button"
-                className={`mu-self-teacher-btn ${isSelfTeacher ? 'is-active' : ''}`}
-                onClick={handleToggleSelfTeacher}
-                disabled={togglingSelfTeacher}
-              >
-                <GraduationCap size={16} />
-                <span>
-                  {togglingSelfTeacher
-                    ? 'Updating...'
-                    : isSelfTeacher
-                      ? 'Teaching as Faculty: ON'
-                      : 'Assign Myself as Teacher'}
-                </span>
-              </button>
-            </div>
-          </section>
-        )}
-
-        {feedback.text && (
+      <main className={`mu-dash-container ${isHomeFullScreen ? 'is-fullscreen-chat' : ''}`}>
+        {!isHomeFullScreen && feedback.text && (
           <div
             className={`mu-alert ${
               feedback.type === 'error' ? 'mu-alert-error' : 'mu-alert-success'
@@ -553,64 +537,118 @@ export default function HodDashboard() {
           </div>
         )}
 
-        {activeTab !== 'home' && (
-          <section className="mu-stats-grid">
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Department Students</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.departmentStudents ?? 0}
-              </div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Department Faculty</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.departmentTeachers ?? 0}
-              </div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Department Notes</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.departmentNotes ?? 0}
-              </div>
-            </div>
-          </section>
-        )}
-
-        <div className="mu-tabs">
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'home' ? 'active' : ''}`}
-            onClick={() => setActiveTab('home')}
-          >
-            <Bell size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            WhatsApp Home
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'teachers' ? 'active' : ''}`}
-            onClick={() => setActiveTab('teachers')}
-          >
-            <Users size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            Faculty Roster ({overview?.stats?.departmentTeachers ?? 0})
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'notes' ? 'active' : ''}`}
-            onClick={() => setActiveTab('notes')}
-          >
-            <BookOpen size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            Notes Manager ({overview?.notes?.length || 0})
-          </button>
-        </div>
-
-        {/* PAGE 1 (DEFAULT HOME): Notifications & Real-Time Department Chat */}
+        {/* PAGE 1 (DEFAULT HOME): Full-Screen Live Channel */}
         {activeTab === 'home' && (
           <NotificationChatBoard
             departmentCode={dept?.code}
             departmentName={dept?.name}
             canDraftDepartmentNotice
+            fullScreen
             onNoticesChanged={() => loadOverview({ silent: true })}
           />
+        )}
+
+        {/* PROFILE VIEW: HOD Identity, Department Stats, Self-Teaching Toggle & Quick Actions */}
+        {activeTab === 'profile' && (
+          <>
+            <section className="mu-hero-banner">
+              <div>
+                <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                  Head of Department{isSelfTeacher ? ' • Teaching Faculty' : ''}
+                </span>
+                <h2 className="font-serif">{profile?.displayName || 'HOD'}</h2>
+                <div className="mu-hero-meta">
+                  <span className="mu-hero-chip">
+                    <Building2 size={14} />
+                    Department: {dept?.name} ({dept?.code})
+                  </span>
+                  <span className="mu-hero-chip">Login ID: {profile?.loginId}</span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="mu-self-teacher-btn"
+                  onClick={jumpToSyllabusUpload}
+                >
+                  <BookMarked size={16} />
+                  <span>Upload Syllabus</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mu-self-teacher-btn ${isSelfTeacher ? 'is-active' : ''}`}
+                  onClick={handleToggleSelfTeacher}
+                  disabled={togglingSelfTeacher}
+                >
+                  <GraduationCap size={16} />
+                  <span>
+                    {togglingSelfTeacher
+                      ? 'Updating...'
+                      : isSelfTeacher
+                        ? 'Teaching as Faculty: ON'
+                        : 'Assign Myself as Teacher'}
+                  </span>
+                </button>
+              </div>
+            </section>
+
+            <section className="mu-stats-grid">
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Department Students</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.departmentStudents ?? 0}
+                </div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Department Faculty</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.departmentTeachers ?? 0}
+                </div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Department Notes</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.departmentNotes ?? 0}
+                </div>
+              </div>
+            </section>
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Building2 size={18} />
+                  HOD Account & Quick Navigation
+                </h3>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem' }}>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-primary"
+                  onClick={() => setActiveTab('home')}
+                >
+                  <Bell size={15} />
+                  Open Home Chat
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
+                  onClick={() => setActiveTab('teachers')}
+                >
+                  <Users size={15} />
+                  Faculty Roster ({overview?.stats?.departmentTeachers ?? 0})
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
+                  onClick={() => setActiveTab('notes')}
+                >
+                  <BookOpen size={15} />
+                  Notes & Syllabus ({overview?.notes?.length || 0})
+                </button>
+              </div>
+            </section>
+          </>
         )}
 
         {/* PAGE 2: Full-Screen Faculty Roster + Floating Add Teacher Button */}
@@ -1510,6 +1548,13 @@ export default function HodDashboard() {
       )}
 
       <NoteViewerModal note={viewNote} onClose={() => setViewNote(null)} />
+
+      <StaffBottomNav
+        items={dockItems}
+        activeId={activeTab}
+        onSelect={setActiveTab}
+        ariaLabel="HOD Console Navigation"
+      />
     </div>
   );
 }

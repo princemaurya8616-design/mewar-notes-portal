@@ -32,8 +32,9 @@ async function ensureBucketAllowsAllMimes() {
         allowedMimeTypes: null,
       });
     } else if (
-      Array.isArray(bucket.allowed_mime_types) &&
-      bucket.allowed_mime_types.length > 0
+      !bucket.public ||
+      (Array.isArray(bucket.allowed_mime_types) &&
+        bucket.allowed_mime_types.length > 0)
     ) {
       await supabaseAdmin.storage.updateBucket(BUCKET_NAME, {
         public: true,
@@ -126,7 +127,10 @@ export async function uploadBufferToStorage({
     };
   }
 
-  // Upload directly first to avoid extra pre-flight roundtrips
+  if (!bucketPrepared) {
+    await ensureBucketAllowsAllMimes();
+  }
+
   let uploadAttempt = await supabaseAdmin.storage
     .from(BUCKET_NAME)
     .upload(storagePath, buffer, {

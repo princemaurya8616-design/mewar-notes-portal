@@ -4935,17 +4935,137 @@ a:hover {
 }
 
 /* =====================================================
-   Authentic WhatsApp-Style Notification Channel UI
+   Staff Top Nav, Profile Trigger & Full-Screen Chat Shell
    ===================================================== */
+
+.mu-staff-header-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mu-staff-top-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0.15rem 0;
+}
+
+.mu-staff-top-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.mu-staff-nav-pill {
+  padding: 0.42rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.mu-staff-nav-pill:hover {
+  background: var(--surface-soft);
+  color: var(--magenta-800);
+  border-color: var(--border-strong);
+}
+
+.mu-staff-nav-pill.active {
+  background: linear-gradient(135deg, var(--magenta-700), var(--rose-600));
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 4px 12px rgba(162, 28, 175, 0.24);
+}
+
+.mu-staff-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  flex-shrink: 0;
+}
+
+.mu-profile-trigger-btn {
+  width: auto !important;
+  min-width: 38px;
+  padding: 0 0.52rem;
+  gap: 0.42rem;
+}
+
+.mu-profile-trigger-btn.active {
+  background: linear-gradient(135deg, var(--magenta-700), var(--rose-600));
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.mu-profile-trigger-name {
+  font-size: 0.8rem;
+  font-weight: 700;
+  max-width: 135px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mu-dash-shell.is-fullscreen-chat {
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
+.mu-dash-container.is-fullscreen-chat {
+  max-width: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* =====================================================
+   Official Channel Chat UI (Mewar University Magenta Theme)
+   ===================================================== */
+
+.mu-chat-board.is-fullscreen {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  gap: 0;
+}
 
 .mu-wa-shell {
   display: flex;
   flex-direction: column;
   border-radius: 18px;
   overflow: hidden;
-  border: 1px solid rgba(7, 94, 84, 0.22);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.11);
-  background: #efeae2;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  background: var(--bg-page);
+}
+
+.mu-wa-shell.is-fullscreen {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  box-shadow: none;
 }
 
 .mu-wa-topbar {
@@ -4953,9 +5073,10 @@ a:hover {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.72rem 1rem;
-  background: linear-gradient(135deg, #075e54 0%, #008069 100%);
+  padding: 0.72rem 1.05rem;
+  background: linear-gradient(125deg, var(--magenta-800) 0%, var(--magenta-600) 55%, var(--rose-600) 100%);
   color: #ffffff;
+  flex-shrink: 0;
 }
 
 .mu-wa-topbar-left {
@@ -4970,8 +5091,8 @@ a:hover {
   width: 42px;
   height: 42px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.34);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -4999,7 +5120,7 @@ a:hover {
   align-items: center;
   gap: 0.38rem;
   font-size: 0.74rem;
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(255, 255, 255, 0.9);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5014,8 +5135,8 @@ a:hover {
 }
 
 .mu-wa-dot.is-live {
-  background: #4ade80;
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.26);
+  background: #fbcfe8;
+  box-shadow: 0 0 0 3px rgba(251, 207, 232, 0.32);
 }
 
 .mu-wa-topbar-actions {
@@ -5029,19 +5150,19 @@ a:hover {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  padding: 0.26rem 0.6rem;
+  padding: 0.26rem 0.62rem;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 700;
   background: rgba(255, 255, 255, 0.16);
   color: #fef9c3;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.24);
 }
 
 .mu-wa-live-chip.is-live {
-  background: rgba(34, 197, 94, 0.22);
-  color: #dcfce7;
-  border-color: rgba(134, 239, 172, 0.36);
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.42);
 }
 
 .mu-wa-icon-btn {
@@ -5060,7 +5181,7 @@ a:hover {
 
 .mu-wa-icon-btn:hover,
 .mu-wa-icon-btn.active {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .mu-wa-notice-btn {
@@ -5068,10 +5189,10 @@ a:hover {
   align-items: center;
   gap: 0.35rem;
   height: 36px;
-  padding: 0 0.78rem;
+  padding: 0 0.82rem;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.18);
   color: #ffffff;
   font-size: 0.78rem;
   font-weight: 700;
@@ -5080,13 +5201,69 @@ a:hover {
 }
 
 .mu-wa-notice-btn:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.mu-wa-notice-bar-wrap {
+  background: #fff5fb;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.mu-wa-notice-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 1rem;
+  border: none;
+  background: linear-gradient(90deg, var(--surface-soft), var(--surface-tint));
+  color: var(--magenta-800);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mu-wa-notice-toggle.is-emergency {
+  background: linear-gradient(90deg, #fff1f2, #ffe4e6);
+  color: #9f1239;
+}
+
+.mu-wa-notice-toggle > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mu-wa-notice-toggle-cta {
+  padding: 0.14rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--border-strong);
+  font-size: 0.72rem;
+  flex-shrink: 0;
+}
+
+.mu-wa-notice-drawer {
+  padding: 0.65rem 1rem;
+  max-height: 210px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.mu-wa-notice-drawer .mu-notice-stack {
+  margin-bottom: 0;
 }
 
 .mu-wa-search-strip {
   padding: 0.5rem 0.85rem;
-  background: #f0f2f5;
-  border-bottom: 1px solid #d1d7db;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .mu-wa-search-inner {
@@ -5095,12 +5272,12 @@ a:hover {
   align-items: center;
   background: #ffffff;
   border-radius: 999px;
-  border: 1px solid #d1d7db;
+  border: 1px solid var(--border-strong);
   padding: 0 0.8rem;
 }
 
 .mu-wa-search-icon {
-  color: #54656f;
+  color: var(--magenta-700);
   flex-shrink: 0;
 }
 
@@ -5111,13 +5288,13 @@ a:hover {
   background: transparent;
   padding: 0.45rem 0.55rem;
   font-size: 0.86rem;
-  color: #111b21;
+  color: var(--text-main);
 }
 
 .mu-wa-search-clear {
   border: none;
   background: transparent;
-  color: #54656f;
+  color: var(--magenta-700);
   cursor: pointer;
   display: inline-flex;
   padding: 0.25rem;
@@ -5128,18 +5305,19 @@ a:hover {
   align-items: center;
   gap: 0.55rem;
   padding: 0.58rem 0.9rem;
-  background: #fef2f2;
-  border-bottom: 1px solid #fecaca;
-  color: #991b1b;
+  background: var(--danger-bg);
+  border-bottom: 1px solid var(--danger-border);
+  color: var(--danger-text);
   font-size: 0.84rem;
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .mu-wa-error-close {
   margin-left: auto;
   border: none;
   background: transparent;
-  color: #991b1b;
+  color: var(--danger-text);
   cursor: pointer;
   display: inline-flex;
   padding: 0.2rem;
@@ -5148,17 +5326,23 @@ a:hover {
 .mu-wa-wallpaper {
   display: flex;
   flex-direction: column;
-  gap: 0.48rem;
+  gap: 0.52rem;
   min-height: 360px;
   height: clamp(380px, 58vh, 620px);
   overflow-y: auto;
-  padding: 0.9rem 1rem 1rem;
-  background-color: #efeae2;
+  padding: 0.95rem 1.05rem 1.05rem;
+  background-color: #fdf4f9;
   background-image:
-    radial-gradient(rgba(7, 94, 84, 0.055) 1px, transparent 1px),
-    radial-gradient(rgba(17, 27, 33, 0.035) 1px, transparent 1px);
+    radial-gradient(rgba(162, 28, 175, 0.065) 1px, transparent 1px),
+    radial-gradient(rgba(219, 39, 119, 0.045) 1px, transparent 1px);
   background-size: 26px 26px;
   background-position: 0 0, 13px 13px;
+}
+
+.mu-wa-shell.is-fullscreen .mu-wa-wallpaper {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 .mu-wa-date-row {
@@ -5169,12 +5353,13 @@ a:hover {
 
 .mu-wa-date-chip {
   padding: 0.26rem 0.78rem;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #54656f;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  color: var(--magenta-800);
   font-size: 0.72rem;
   font-weight: 700;
-  box-shadow: 0 1px 2px rgba(17, 27, 33, 0.1);
+  box-shadow: var(--shadow-sm);
 }
 
 .mu-wa-empty-pill {
@@ -5183,9 +5368,10 @@ a:hover {
   text-align: center;
   padding: 1.5rem 1.25rem;
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #3b4a54;
-  box-shadow: 0 2px 10px rgba(17, 27, 33, 0.08);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -5194,14 +5380,14 @@ a:hover {
 
 .mu-wa-empty-pill h4 {
   margin: 0.2rem 0 0;
-  color: #075e54;
+  color: var(--magenta-800);
   font-size: 0.96rem;
 }
 
 .mu-wa-empty-pill p {
   margin: 0;
   font-size: 0.82rem;
-  color: #54656f;
+  color: var(--text-muted);
 }
 
 .mu-wa-bubble {
@@ -5209,23 +5395,25 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 0.34rem;
-  max-width: min(82%, 560px);
-  padding: 0.52rem 0.68rem 0.42rem;
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(17, 27, 33, 0.14);
+  max-width: min(82%, 580px);
+  padding: 0.56rem 0.74rem 0.45rem;
+  border-radius: 14px;
+  box-shadow: 0 2px 8px rgba(134, 25, 143, 0.08);
   word-break: break-word;
 }
 
 .mu-wa-bubble.is-in {
   align-self: flex-start;
   background: #ffffff;
-  border-top-left-radius: 3px;
+  border: 1px solid var(--border);
+  border-top-left-radius: 4px;
 }
 
 .mu-wa-bubble.is-out {
   align-self: flex-end;
-  background: #d9fdd3;
-  border-top-right-radius: 3px;
+  background: linear-gradient(135deg, #fce7f3 0%, #fae8ff 100%);
+  border: 1px solid #f0abfc;
+  border-top-right-radius: 4px;
 }
 
 .mu-wa-bubble.is-emergency {
@@ -5262,11 +5450,11 @@ a:hover {
 }
 
 .mu-wa-sender-name.is-hod {
-  color: #008069;
+  color: var(--magenta-800);
 }
 
 .mu-wa-sender-name.is-teacher {
-  color: #0284c7;
+  color: var(--magenta-600);
 }
 
 .mu-wa-role-tag {
@@ -5274,10 +5462,10 @@ a:hover {
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.02em;
-  padding: 0.1rem 0.42rem;
+  padding: 0.1rem 0.44rem;
   border-radius: 999px;
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--surface-soft);
+  color: var(--magenta-800);
 }
 
 .mu-wa-role-tag.is-chief {
@@ -5286,22 +5474,22 @@ a:hover {
 }
 
 .mu-wa-role-tag.is-hod {
-  background: #d1fae5;
-  color: #065f46;
+  background: var(--surface-tint);
+  color: var(--magenta-800);
 }
 
 .mu-wa-role-tag.is-teacher {
-  background: #e0f2fe;
-  color: #075985;
+  background: #fce7f3;
+  color: #9d174d;
 }
 
 .mu-wa-dept-tag {
   font-size: 0.65rem;
   font-weight: 700;
-  padding: 0.08rem 0.4rem;
+  padding: 0.08rem 0.42rem;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.07);
-  color: #334155;
+  background: rgba(134, 25, 143, 0.09);
+  color: var(--magenta-800);
 }
 
 .mu-wa-emergency-tag {
@@ -5319,7 +5507,7 @@ a:hover {
 .mu-wa-del-btn {
   border: none;
   background: transparent;
-  color: #64748b;
+  color: var(--text-light);
   cursor: pointer;
   padding: 0.2rem;
   border-radius: 6px;
@@ -5336,27 +5524,27 @@ a:hover {
   margin: 0;
   font-size: 0.91rem;
   line-height: 1.44;
-  color: #111b21;
+  color: var(--text-main);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .mu-wa-inline-link {
-  color: #027eb5;
+  color: var(--magenta-700);
   text-decoration: underline;
   font-weight: 600;
   word-break: break-all;
 }
 
 .mu-wa-inline-link:hover {
-  color: #0369a1;
+  color: var(--magenta-900);
 }
 
 .mu-wa-media-wrap {
   position: relative;
   border-radius: 10px;
   overflow: hidden;
-  background: #e2e8f0;
+  background: var(--surface-soft);
   margin-top: 0.1rem;
 }
 
@@ -5383,7 +5571,7 @@ a:hover {
   gap: 0.25rem;
   padding: 0.16rem 0.45rem;
   border-radius: 999px;
-  background: rgba(17, 27, 33, 0.65);
+  background: rgba(80, 7, 36, 0.72);
   color: #ffffff;
   font-size: 0.68rem;
   font-weight: 600;
@@ -5396,9 +5584,9 @@ a:hover {
   gap: 0.6rem;
   padding: 0.5rem 0.68rem;
   border-radius: 10px;
-  background: rgba(17, 27, 33, 0.055);
-  border: 1px solid rgba(17, 27, 33, 0.08);
-  color: #111b21;
+  background: rgba(162, 28, 175, 0.06);
+  border: 1px solid var(--border);
+  color: var(--text-main);
   text-decoration: none;
   margin-top: 0.1rem;
   transition: background 0.15s ease;
@@ -5406,7 +5594,7 @@ a:hover {
 
 .mu-wa-doc-card:hover,
 .mu-wa-link-card:hover {
-  background: rgba(17, 27, 33, 0.1);
+  background: rgba(162, 28, 175, 0.11);
 }
 
 .mu-wa-doc-icon,
@@ -5414,7 +5602,7 @@ a:hover {
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: #008069;
+  background: linear-gradient(135deg, var(--magenta-700), var(--rose-600));
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -5423,7 +5611,7 @@ a:hover {
 }
 
 .mu-wa-link-icon {
-  background: #0284c7;
+  background: linear-gradient(135deg, var(--magenta-600), #9333ea);
 }
 
 .mu-wa-doc-meta,
@@ -5437,7 +5625,7 @@ a:hover {
 .mu-wa-doc-name {
   font-size: 0.82rem;
   font-weight: 700;
-  color: #111b21;
+  color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5445,12 +5633,12 @@ a:hover {
 
 .mu-wa-doc-meta small {
   font-size: 0.7rem;
-  color: #54656f;
+  color: var(--text-muted);
 }
 
 .mu-wa-link-meta strong {
   font-size: 0.8rem;
-  color: #027eb5;
+  color: var(--magenta-700);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5458,7 +5646,7 @@ a:hover {
 
 .mu-wa-link-meta span {
   font-size: 0.72rem;
-  color: #54656f;
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5474,16 +5662,16 @@ a:hover {
 
 .mu-wa-time {
   font-size: 0.68rem;
-  color: #667781;
+  color: var(--text-muted);
   font-weight: 600;
 }
 
 .mu-wa-tick-read {
-  color: #53bdeb;
+  color: var(--rose-600);
 }
 
 .mu-wa-tick-pending {
-  color: #8696a0;
+  color: var(--text-light);
 }
 
 .mu-wa-skel-list {
@@ -5501,21 +5689,24 @@ a:hover {
   flex-direction: column;
   gap: 0.45rem;
   background: #ffffff;
-  box-shadow: 0 1px 2px rgba(17, 27, 33, 0.1);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
 }
 
 .mu-wa-skel-bubble.is-out {
   align-self: flex-end;
-  background: #d9fdd3;
+  background: linear-gradient(135deg, #fce7f3 0%, #fae8ff 100%);
+  border-color: #f0abfc;
 }
 
 .mu-wa-composer {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  padding: 0.62rem 0.8rem;
-  background: #f0f2f5;
-  border-top: 1px solid #d1d7db;
+  padding: 0.62rem 0.85rem;
+  background: var(--surface-soft);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .mu-wa-attach-preview {
@@ -5525,7 +5716,7 @@ a:hover {
   padding: 0.45rem 0.65rem;
   border-radius: 12px;
   background: #ffffff;
-  border: 1px solid #d1d7db;
+  border: 1px solid var(--border);
 }
 
 .mu-wa-attach-thumb {
@@ -5540,8 +5731,8 @@ a:hover {
   width: 40px;
   height: 40px;
   border-radius: 8px;
-  background: #e7fce3;
-  color: #008069;
+  background: var(--surface-tint);
+  color: var(--magenta-700);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5557,7 +5748,7 @@ a:hover {
 
 .mu-wa-attach-info strong {
   font-size: 0.82rem;
-  color: #111b21;
+  color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5565,7 +5756,7 @@ a:hover {
 
 .mu-wa-attach-info span {
   font-size: 0.72rem;
-  color: #54656f;
+  color: var(--text-muted);
 }
 
 .mu-wa-attach-clear {
@@ -5573,8 +5764,8 @@ a:hover {
   height: 34px;
   border-radius: 999px;
   border: none;
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--surface-soft);
+  color: var(--magenta-800);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5612,10 +5803,10 @@ a:hover {
   align-items: center;
   gap: 0.2rem;
   background: #ffffff;
-  border: 1px solid #d1d7db;
+  border: 1.5px solid var(--border);
   border-radius: 999px;
   padding: 0.2rem 0.45rem;
-  box-shadow: 0 1px 2px rgba(17, 27, 33, 0.04);
+  box-shadow: 0 2px 6px rgba(134, 25, 143, 0.05);
 }
 
 .mu-wa-tool-btn {
@@ -5624,7 +5815,7 @@ a:hover {
   border-radius: 999px;
   border: none;
   background: transparent;
-  color: #54656f;
+  color: var(--magenta-700);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5635,8 +5826,8 @@ a:hover {
 
 .mu-wa-tool-btn:hover,
 .mu-wa-tool-btn.is-active {
-  background: #e7fce3;
-  color: #008069;
+  background: var(--surface-tint);
+  color: var(--magenta-800);
 }
 
 .mu-wa-tool-btn.is-emergency {
@@ -5653,11 +5844,11 @@ a:hover {
   padding: 0.52rem 0.45rem;
   font-family: inherit;
   font-size: 0.92rem;
-  color: #111b21;
+  color: var(--text-main);
 }
 
 .mu-wa-text-input::placeholder {
-  color: #667781;
+  color: var(--text-light);
 }
 
 .mu-wa-send-btn {
@@ -5665,19 +5856,19 @@ a:hover {
   height: 44px;
   border-radius: 999px;
   border: none;
-  background: #00a884;
+  background: linear-gradient(135deg, var(--magenta-600), var(--rose-600));
   color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 168, 132, 0.34);
-  transition: transform 0.15s ease, background 0.15s ease;
+  box-shadow: 0 4px 14px rgba(162, 28, 175, 0.34);
+  transition: transform 0.15s ease, filter 0.15s ease;
 }
 
 .mu-wa-send-btn:hover:not(:disabled) {
-  background: #008f70;
+  filter: brightness(1.06);
   transform: scale(1.03);
 }
 
@@ -5697,16 +5888,38 @@ a:hover {
   justify-content: center;
   gap: 0.5rem;
   padding: 0.75rem 1rem;
-  background: #f0f2f5;
-  border-top: 1px solid #d1d7db;
-  color: #54656f;
+  background: var(--surface-soft);
+  border-top: 1px solid var(--border);
+  color: var(--magenta-800);
   font-size: 0.81rem;
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 @media (max-width: 768px) {
+  .mu-student-shell.is-fullscreen-chat {
+    height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+  }
+
+  .mu-dash-container.is-fullscreen-chat,
+  .mu-student-float-main.is-fullscreen-chat {
+    padding: 0 !important;
+    overflow: hidden;
+  }
+
+  .mu-staff-header-controls {
+    flex: 0 0 auto;
+    gap: 0.42rem;
+  }
+
   .mu-wa-shell {
     border-radius: 14px;
+  }
+
+  .mu-wa-shell.is-fullscreen {
+    border-radius: 0;
   }
 
   .mu-wa-topbar {
@@ -5721,6 +5934,12 @@ a:hover {
   .mu-wa-wallpaper {
     height: calc(100vh - 280px);
     min-height: 340px;
+    padding: 0.75rem 0.65rem;
+  }
+
+  .mu-wa-shell.is-fullscreen .mu-wa-wallpaper {
+    height: auto;
+    min-height: 0;
     padding: 0.75rem 0.65rem;
   }
 
@@ -5740,6 +5959,181 @@ a:hover {
   .mu-wa-send-btn {
     width: 42px;
     height: 42px;
+  }
+}
+
+/* =====================================================
+   Floating Bottom Icon Navigation Dock (HOD / Admin / Teacher)
+   ===================================================== */
+
+.mu-wa-back-btn {
+  width: 34px;
+  height: 34px;
+  margin-right: -0.2rem;
+}
+
+.mu-dash-shell.has-staff-dock .mu-dash-container {
+  padding-bottom: calc(6.2rem + env(safe-area-inset-bottom));
+}
+
+.mu-dash-shell.has-staff-dock.is-fullscreen-chat .mu-dash-container.is-fullscreen-chat {
+  padding-bottom: calc(5.2rem + env(safe-area-inset-bottom)) !important;
+}
+
+.mu-dash-shell.has-staff-dock .mu-fab-btn {
+  bottom: calc(5.45rem + env(safe-area-inset-bottom));
+}
+
+.mu-staff-dock-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: max(0.75rem, env(safe-area-inset-bottom));
+  z-index: 82;
+  display: flex;
+  justify-content: center;
+  padding: 0 0.75rem;
+  pointer-events: none;
+}
+
+.mu-staff-dock {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  max-width: min(100%, 760px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.38rem 0.48rem;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(162, 28, 175, 0.22);
+  box-shadow:
+    0 14px 36px rgba(80, 7, 36, 0.16),
+    0 2px 10px rgba(162, 28, 175, 0.12);
+}
+
+.mu-staff-dock::-webkit-scrollbar {
+  display: none;
+}
+
+.mu-staff-dock-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.16rem;
+  min-width: 64px;
+  padding: 0.44rem 0.72rem;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mu-staff-dock-btn:hover {
+  background: var(--surface-soft);
+  color: var(--magenta-800);
+  border-color: var(--border);
+  transform: translateY(-1px);
+}
+
+.mu-staff-dock-btn:active {
+  transform: scale(0.94);
+}
+
+.mu-staff-dock-btn.active {
+  background: linear-gradient(135deg, var(--magenta-700), var(--rose-600));
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(162, 28, 175, 0.28);
+}
+
+.mu-staff-dock-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.mu-staff-dock-badge {
+  position: absolute;
+  top: -5px;
+  right: -11px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--rose-600);
+  color: #ffffff;
+  font-size: 0.61rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #ffffff;
+  line-height: 1;
+}
+
+.mu-staff-dock-btn.active .mu-staff-dock-badge {
+  background: #ffffff;
+  color: var(--magenta-800);
+  border-color: rgba(162, 28, 175, 0.25);
+}
+
+.mu-staff-dock-label {
+  font-size: 0.69rem;
+  font-weight: 700;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .mu-dash-shell.has-staff-dock .mu-dash-container {
+    padding-bottom: calc(5.85rem + env(safe-area-inset-bottom));
+  }
+
+  .mu-dash-shell.has-staff-dock.is-fullscreen-chat .mu-dash-container.is-fullscreen-chat {
+    padding-bottom: calc(4.8rem + env(safe-area-inset-bottom)) !important;
+  }
+
+  .mu-dash-shell.has-staff-dock .mu-fab-btn {
+    bottom: calc(5.15rem + env(safe-area-inset-bottom));
+  }
+
+  .mu-staff-dock-wrap {
+    bottom: max(0.55rem, env(safe-area-inset-bottom));
+    padding: 0 0.5rem;
+  }
+
+  .mu-staff-dock {
+    padding: 0.34rem 0.4rem;
+    border-radius: 20px;
+    gap: 0.24rem;
+  }
+
+  .mu-staff-dock-btn {
+    min-width: 56px;
+    padding: 0.4rem 0.58rem;
+    border-radius: 14px;
+  }
+
+  .mu-staff-dock-label {
+    font-size: 0.65rem;
   }
 }
 

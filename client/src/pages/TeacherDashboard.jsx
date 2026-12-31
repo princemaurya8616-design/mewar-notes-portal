@@ -9,18 +9,21 @@ import {
   Edit3,
   Eye,
   FilePlus2,
+  Home,
   Layers,
   Paperclip,
   PlusCircle,
   Search,
   Trash2,
   UploadCloud,
+  UserCircle2,
   X,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
@@ -349,64 +352,49 @@ export default function TeacherDashboard() {
     );
   }
 
-  // Strictly 2 top-level navigation pages for Teachers
   const navItems = [
-    { id: 'home', label: 'WhatsApp Home' },
+    { id: 'home', label: 'Home' },
     { id: 'notes', label: `Notes Manager (${overview?.notes?.length || 0})` },
   ];
 
   const departments = overview?.departments || [];
   const courseOptions = overview?.courseOptions || ['BCA', 'B.TECH', 'ALL'];
 
+  const dockItems = [
+    { id: 'home', label: 'Home', icon: Home },
+    {
+      id: 'notes',
+      label: 'Notes',
+      icon: BookOpen,
+      badge: overview?.notes?.length || 0,
+    },
+    { id: 'profile', label: 'Profile', icon: UserCircle2 },
+  ];
+
   const activeNoticesCount = overview?.notices?.length || 0;
+  const isHomeFullScreen = activeTab === 'home';
 
   return (
-    <div className="mu-dash-shell">
+    <div
+      className={`mu-dash-shell has-staff-dock ${
+        isHomeFullScreen ? 'is-fullscreen-chat' : ''
+      }`}
+    >
       <DashboardHeader
         subtitle="Faculty Notifications & Notes Portal"
         navItems={navItems}
         activeNav={activeTab}
         onSelectNav={setActiveTab}
+        hideTopNav
         onOpenNotifications={() => setActiveTab('home')}
         isNotificationsActive={activeTab === 'home'}
         notificationCount={activeNoticesCount}
+        onOpenProfile={() => setActiveTab('profile')}
+        isProfileActive={activeTab === 'profile'}
       />
 
-      <main className="mu-dash-container">
-        {activeTab !== 'home' && (
-          <section className="mu-hero-banner">
-            <div>
-              <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-                Faculty Member
-              </span>
-              <h2 className="font-serif">
-                {overview?.profile?.displayName || 'Teacher'}
-              </h2>
-              <div className="mu-hero-meta">
-                <span className="mu-hero-chip">
-                  <Building2 size={14} />
-                  Primary Dept: {overview?.department?.code}
-                </span>
-                <span className="mu-hero-chip">
-                  Login ID: {overview?.profile?.loginId}
-                </span>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="mu-self-teacher-btn"
-                onClick={jumpToSyllabusUpload}
-              >
-                <BookMarked size={16} />
-                <span>Upload Syllabus</span>
-              </button>
-            </div>
-          </section>
-        )}
-
-        {feedback.text && (
+      <main className={`mu-dash-container ${isHomeFullScreen ? 'is-fullscreen-chat' : ''}`}>
+        {!isHomeFullScreen && feedback.text && (
           <div
             className={`mu-alert ${
               feedback.type === 'error' ? 'mu-alert-error' : 'mu-alert-success'
@@ -421,54 +409,97 @@ export default function TeacherDashboard() {
           </div>
         )}
 
-        {activeTab !== 'home' && (
-          <section className="mu-stats-grid">
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">My Subjects</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.totalSubjects ?? 0}
-              </div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Published Notes</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.publishedNotes ?? 0}
-              </div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Total Notes</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.totalNotes ?? 0}
-              </div>
-            </div>
-          </section>
-        )}
-
-        <div className="mu-tabs">
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'home' ? 'active' : ''}`}
-            onClick={() => setActiveTab('home')}
-          >
-            <Bell size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            WhatsApp Home
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'notes' ? 'active' : ''}`}
-            onClick={() => setActiveTab('notes')}
-          >
-            <BookOpen size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            Notes Manager ({overview?.notes?.length || 0})
-          </button>
-        </div>
-
-        {/* PAGE 1 (DEFAULT HOME): Notifications & Real-Time Department Chat */}
+        {/* PAGE 1 (DEFAULT HOME): Full-Screen Live Channel */}
         {activeTab === 'home' && (
           <NotificationChatBoard
             departmentCode={overview?.department?.code}
             departmentName={overview?.department?.name}
+            fullScreen
           />
+        )}
+
+        {/* PROFILE VIEW: Faculty Identity, Stats & Quick Actions */}
+        {activeTab === 'profile' && (
+          <>
+            <section className="mu-hero-banner">
+              <div>
+                <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                  Faculty Member
+                </span>
+                <h2 className="font-serif">
+                  {overview?.profile?.displayName || 'Teacher'}
+                </h2>
+                <div className="mu-hero-meta">
+                  <span className="mu-hero-chip">
+                    <Building2 size={14} />
+                    Primary Dept: {overview?.department?.code}
+                  </span>
+                  <span className="mu-hero-chip">
+                    Login ID: {overview?.profile?.loginId}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="mu-self-teacher-btn"
+                  onClick={jumpToSyllabusUpload}
+                >
+                  <BookMarked size={16} />
+                  <span>Upload Syllabus</span>
+                </button>
+              </div>
+            </section>
+
+            <section className="mu-stats-grid">
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">My Subjects</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.totalSubjects ?? 0}
+                </div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Published Notes</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.publishedNotes ?? 0}
+                </div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Total Notes</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.totalNotes ?? 0}
+                </div>
+              </div>
+            </section>
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Building2 size={18} />
+                  Faculty Quick Navigation
+                </h3>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem' }}>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-primary"
+                  onClick={() => setActiveTab('home')}
+                >
+                  <Bell size={15} />
+                  Open Home Chat
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
+                  onClick={() => setActiveTab('notes')}
+                >
+                  <BookOpen size={15} />
+                  Notes & Syllabus ({overview?.notes?.length || 0})
+                </button>
+              </div>
+            </section>
+          </>
         )}
 
         {/* PAGE 2: Unified Notes, Syllabus & Subjects Manager */}
@@ -1229,6 +1260,12 @@ export default function TeacherDashboard() {
           </div>
         </div>
       )}
+      <StaffBottomNav
+        items={dockItems}
+        activeId={activeTab}
+        onSelect={setActiveTab}
+        ariaLabel="Faculty Console Navigation"
+      />
     </div>
   );
 }

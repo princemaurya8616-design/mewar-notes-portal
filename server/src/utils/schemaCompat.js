@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
-import { supabaseAdmin } from '../config/supabase.js';
+import { isUsingMockDatabase, supabaseAdmin } from '../config/supabase.js';
 
-const fallbackMessages = [];
+const PORTAL_MSG_ACTION = '__PORTAL_CHAT_MESSAGE__';
+const PORTAL_NOTICE_ACTION = '__PORTAL_NOTICE__';
+
+const mockOnlyMessages = [];
+const mockOnlyNotices = [];
 const fallbackNoticeMeta = new Map();
 const selfTeacherCache = new Map();
 
@@ -120,6 +124,23 @@ function enrichNoticeRow(row) {
   };
 }
 
+function auditRowToNotice(row) {
+  const m = row?.metadata || {};
+  return {
+    id: row.id,
+    title: m.title || '',
+    message: m.message || '',
+    audience: m.audience || 'both',
+    department_code: m.department_code ?? null,
+    is_emergency: Boolean(m.is_emergency),
+    expires_at: m.expires_at,
+    is_active: m.is_active !== false,
+    created_by: row.actor_staff_id || m.created_by || null,
+    created_by_name: m.created_by_name || 'Faculty',
+    created_at: row.created_at,
+  };
+}
+
 export async function fetchNoticesWithCompat({
   client = supabaseAdmin,
   audienceFilter = null,
@@ -152,7 +173,7 @@ export async function fetchNoticesWithCompat({
   if (!res.error) return { data: res.data || [], error: null };
   if (!isSchemaMismatchError(res.error)) return { data: [], error: res.error };
 
-  // Fallback for 001 schema (before 002 columns department_code/is_emergency exist)
+  // Fallback for 001 notices schema (columns department_code/is_emergency missing)
   let fq = client
     .from('notices')
     .select(
@@ -170,14 +191,65 @@ export async function fetchNoticesWithCompat({
   }
 
   const fallback = await fq;
-  if (fallback.error) return { data: [], error: fallback.error };
+  if (!fallback.error) {
+    const enriched = (fallback.data || []).map(enrichNoticeRow).filter((n) => {
+      if (includeChiefAll || !departmentCode) return true;
+      return !n.department_code || n.department_code === departmentCode;
+    });
+    return { data: enriched, error: null };
+  }
 
-  const enriched = (fallback.data || []).map(enrichNoticeRow).filter((n) => {
-    if (includeChiefAll || !departmentCode) return true;
-    return !n.department_code || n.department_code === departmentCode;
+  if (!isSchemaMismatchError(fallback.error)) {
+    return { data: [], error: fallback.error };
+  }
+
+  // Fallback when notices table itself has not been migrated yet: persist in Supabase audit_logs
+  if (!isUsingMockDatabase()) {
+    const { data: rows, error: dbErr } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id, actor_staff_id, metadata, created_at')
+      .eq('action', PORTAL_NOTICE_ACTION)
+      .order('created_at', { ascending: false })
+      .limit(80);
+
+    if (!dbErr) {
+      const nowMs = Date.now();
+      const parsed = (rows || []).map(auditRowToNotice).filter((n) => {
+        if (onlyActive && (!n.is_active || new Date(n.expires_at).getTime() <= nowMs)) {
+          return false;
+        }
+        if (Array.isArray(audienceFilter) && !audienceFilter.includes(n.audience)) {
+          return false;
+        }
+        if (typeof audienceFilter === 'string' && n.audience !== audienceFilter) {
+          return false;
+        }
+        if (!includeChiefAll && departmentCode) {
+          return !n.department_code || n.department_code === departmentCode;
+        }
+        return true;
+      });
+      return { data: parsed, error: null };
+    }
+  }
+
+  const nowMs = Date.now();
+  const mem = mockOnlyNotices.filter((n) => {
+    if (onlyActive && (!n.is_active || new Date(n.expires_at).getTime() <= nowMs)) {
+      return false;
+    }
+    if (Array.isArray(audienceFilter) && !audienceFilter.includes(n.audience)) {
+      return false;
+    }
+    if (typeof audienceFilter === 'string' && n.audience !== audienceFilter) {
+      return false;
+    }
+    if (!includeChiefAll && departmentCode) {
+      return !n.department_code || n.department_code === departmentCode;
+    }
+    return true;
   });
-
-  return { data: enriched, error: null };
+  return { data: mem, error: null };
 }
 
 export async function insertNoticeWithCompat({
@@ -195,7 +267,6 @@ export async function insertNoticeWithCompat({
   if (!res.error) return res;
   if (!isSchemaMismatchError(res.error)) return res;
 
-  // Fallback for 001 notices schema
   const legacyPayload = {
     title: payload.title,
     message: payload.message,
@@ -214,21 +285,52 @@ export async function insertNoticeWithCompat({
     )
     .single();
 
-  if (fallback.error || !fallback.data) return fallback;
-
-  fallbackNoticeMeta.set(fallback.data.id, {
-    department_code: payload.department_code || null,
-    is_emergency: Boolean(payload.is_emergency),
-  });
-
-  return {
-    data: {
-      ...fallback.data,
+  if (!fallback.error && fallback.data) {
+    fallbackNoticeMeta.set(fallback.data.id, {
       department_code: payload.department_code || null,
       is_emergency: Boolean(payload.is_emergency),
-    },
-    error: null,
+    });
+
+    return {
+      data: {
+        ...fallback.data,
+        department_code: payload.department_code || null,
+        is_emergency: Boolean(payload.is_emergency),
+      },
+      error: null,
+    };
+  }
+
+  if (fallback.error && !isSchemaMismatchError(fallback.error)) {
+    return fallback;
+  }
+
+  // Persist into Supabase audit_logs when notices table is absent
+  if (!isUsingMockDatabase()) {
+    const { data: inserted, error: dbErr } = await supabaseAdmin
+      .from('audit_logs')
+      .insert({
+        actor_staff_id: payload.created_by || null,
+        action: PORTAL_NOTICE_ACTION,
+        target_type: 'notices',
+        target_id: payload.department_code || 'ALL',
+        metadata: payload,
+      })
+      .select('id, actor_staff_id, metadata, created_at')
+      .single();
+
+    if (!dbErr && inserted) {
+      return { data: auditRowToNotice(inserted), error: null };
+    }
+  }
+
+  const created = {
+    id: crypto.randomUUID(),
+    ...payload,
+    created_at: new Date().toISOString(),
   };
+  mockOnlyNotices.unshift(created);
+  return { data: created, error: null };
 }
 
 export async function deleteNoticeWithCompat({
@@ -252,27 +354,8 @@ export async function deleteNoticeWithCompat({
   // Fallback when department_code column doesn't exist yet
   if (departmentCode) {
     const meta = fallbackNoticeMeta.get(noticeId);
-    if (meta) {
-      if (meta.department_code !== departmentCode) {
-        return { data: null, error: null };
-      }
-    } else {
-      const { data: existing, error: fetchErr } = await client
-        .from('notices')
-        .select('id, created_by, created_by_name')
-        .eq('id', noticeId)
-        .maybeSingle();
-
-      if (fetchErr) return { data: null, error: fetchErr };
-      if (!existing) return { data: null, error: null };
-
-      const ownedByDeptHod =
-        (actorStaffId && existing.created_by === actorStaffId) ||
-        String(existing.created_by_name || '').includes(`(HOD ${departmentCode})`);
-
-      if (!ownedByDeptHod) {
-        return { data: null, error: null };
-      }
+    if (meta && meta.department_code !== departmentCode) {
+      return { data: null, error: null };
     }
   }
 
@@ -283,18 +366,86 @@ export async function deleteNoticeWithCompat({
     .select('id')
     .maybeSingle();
 
-  if (fallback.data) {
-    const meta = fallbackNoticeMeta.get(noticeId);
-    fallbackNoticeMeta.delete(noticeId);
+  if (!fallback.error) {
+    if (fallback.data) {
+      const meta = fallbackNoticeMeta.get(noticeId);
+      fallbackNoticeMeta.delete(noticeId);
+      return {
+        data: {
+          id: fallback.data.id,
+          department_code: meta?.department_code || departmentCode || null,
+        },
+        error: null,
+      };
+    }
+    return fallback;
+  }
+
+  if (!isSchemaMismatchError(fallback.error)) {
+    return fallback;
+  }
+
+  if (!isUsingMockDatabase()) {
+    const { data: existing } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id, actor_staff_id, metadata')
+      .eq('id', noticeId)
+      .eq('action', PORTAL_NOTICE_ACTION)
+      .maybeSingle();
+
+    if (!existing) return { data: null, error: null };
+    const existingDept = existing.metadata?.department_code || null;
+    if (departmentCode && existingDept !== departmentCode) {
+      return { data: null, error: null };
+    }
+    if (
+      departmentCode &&
+      actorStaffId &&
+      existing.actor_staff_id &&
+      existing.actor_staff_id !== actorStaffId &&
+      existingDept !== departmentCode
+    ) {
+      return { data: null, error: null };
+    }
+
+    const { error: delErr } = await supabaseAdmin
+      .from('audit_logs')
+      .delete()
+      .eq('id', noticeId)
+      .eq('action', PORTAL_NOTICE_ACTION);
+
+    if (delErr) return { data: null, error: delErr };
     return {
-      data: {
-        id: fallback.data.id,
-        department_code: meta?.department_code || departmentCode || null,
-      },
+      data: { id: noticeId, department_code: existingDept },
       error: null,
     };
   }
-  return fallback;
+
+  const idx = mockOnlyNotices.findIndex((n) => n.id === noticeId);
+  if (idx === -1) return { data: null, error: null };
+  const [removed] = mockOnlyNotices.splice(idx, 1);
+  return {
+    data: { id: removed.id, department_code: removed.department_code || null },
+    error: null,
+  };
+}
+
+function auditRowToMessage(row) {
+  const m = row?.metadata || {};
+  return {
+    id: row.id,
+    department_code: m.department_code ?? null,
+    sender_staff_id: m.sender_staff_id || row.actor_staff_id || null,
+    sender_name: m.sender_name || 'Faculty',
+    sender_role: m.sender_role || row.actor_role || 'teacher',
+    message_type: m.message_type || 'text',
+    body: m.body ?? null,
+    link_url: m.link_url ?? null,
+    attachment_url: m.attachment_url ?? null,
+    attachment_name: m.attachment_name ?? null,
+    attachment_kind: m.attachment_kind ?? null,
+    created_at: row.created_at,
+  };
 }
 
 export async function fetchPortalMessagesWithCompat({
@@ -317,7 +468,29 @@ export async function fetchPortalMessagesWithCompat({
   if (!res.error) return { data: res.data || [], error: null };
   if (!isSchemaMismatchError(res.error)) return { data: [], error: res.error };
 
-  const scoped = fallbackMessages.filter(
+  // Durable PostgreSQL fallback via audit_logs when portal_messages table is absent
+  if (!isUsingMockDatabase()) {
+    const { data: rows, error: dbErr } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id, actor_staff_id, actor_role, metadata, created_at')
+      .eq('action', PORTAL_MSG_ACTION)
+      .order('created_at', { ascending: true })
+      .limit(200);
+
+    if (dbErr) return { data: [], error: dbErr };
+
+    const scoped = (rows || [])
+      .map(auditRowToMessage)
+      .filter(
+        (m) =>
+          includeChiefAll ||
+          !m.department_code ||
+          m.department_code === departmentCode
+      );
+    return { data: scoped.slice(-120), error: null };
+  }
+
+  const scoped = mockOnlyMessages.filter(
     (m) =>
       includeChiefAll ||
       !m.department_code ||
@@ -338,14 +511,33 @@ export async function insertPortalMessageWithCompat(payload) {
   if (!res.error) return res;
   if (!isSchemaMismatchError(res.error)) return res;
 
+  // Durable PostgreSQL fallback via audit_logs when portal_messages table is absent
+  if (!isUsingMockDatabase()) {
+    const { data: inserted, error: dbErr } = await supabaseAdmin
+      .from('audit_logs')
+      .insert({
+        actor_staff_id: payload.sender_staff_id || null,
+        actor_role: payload.sender_role || 'teacher',
+        action: PORTAL_MSG_ACTION,
+        target_type: 'portal_messages',
+        target_id: payload.department_code || 'ALL',
+        metadata: payload,
+      })
+      .select('id, actor_staff_id, actor_role, metadata, created_at')
+      .single();
+
+    if (dbErr) return { data: null, error: dbErr };
+    return { data: auditRowToMessage(inserted), error: null };
+  }
+
   const created = {
     id: crypto.randomUUID(),
     ...payload,
     created_at: new Date().toISOString(),
   };
-  fallbackMessages.push(created);
-  if (fallbackMessages.length > 300) {
-    fallbackMessages.splice(0, fallbackMessages.length - 300);
+  mockOnlyMessages.push(created);
+  if (mockOnlyMessages.length > 300) {
+    mockOnlyMessages.splice(0, mockOnlyMessages.length - 300);
   }
   return { data: created, error: null };
 }
@@ -360,7 +552,27 @@ export async function findPortalMessageByIdWithCompat(id) {
   if (!res.error) return res;
   if (!isSchemaMismatchError(res.error)) return res;
 
-  const found = fallbackMessages.find((m) => m.id === id) || null;
+  if (!isUsingMockDatabase()) {
+    const { data: row, error: dbErr } = await supabaseAdmin
+      .from('audit_logs')
+      .select('id, actor_staff_id, metadata')
+      .eq('id', id)
+      .eq('action', PORTAL_MSG_ACTION)
+      .maybeSingle();
+
+    if (dbErr) return { data: null, error: dbErr };
+    if (!row) return { data: null, error: null };
+    return {
+      data: {
+        id: row.id,
+        sender_staff_id: row.metadata?.sender_staff_id || row.actor_staff_id,
+        department_code: row.metadata?.department_code ?? null,
+      },
+      error: null,
+    };
+  }
+
+  const found = mockOnlyMessages.find((m) => m.id === id) || null;
   return { data: found, error: null };
 }
 
@@ -369,7 +581,16 @@ export async function deletePortalMessageWithCompat(id) {
   if (!res.error) return res;
   if (!isSchemaMismatchError(res.error)) return res;
 
-  const idx = fallbackMessages.findIndex((m) => m.id === id);
-  if (idx !== -1) fallbackMessages.splice(idx, 1);
+  if (!isUsingMockDatabase()) {
+    const { error: dbErr } = await supabaseAdmin
+      .from('audit_logs')
+      .delete()
+      .eq('id', id)
+      .eq('action', PORTAL_MSG_ACTION);
+    return { error: dbErr || null };
+  }
+
+  const idx = mockOnlyMessages.findIndex((m) => m.id === id);
+  if (idx !== -1) mockOnlyMessages.splice(idx, 1);
   return { error: null };
 }

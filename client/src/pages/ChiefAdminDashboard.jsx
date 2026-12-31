@@ -10,19 +10,24 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  GraduationCap,
+  Home,
   KeyRound,
   Megaphone,
   RefreshCw,
   Search,
   Shield,
+  SlidersHorizontal,
   Trash2,
   UploadCloud,
+  UserCircle2,
   UserPlus,
   Users,
 } from 'lucide-react';
 import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffBottomNav from '../components/StaffBottomNav.jsx';
 import { apiRequest } from '../services/api.js';
 
 const UNIVERSITY_FACULTIES = [
@@ -539,51 +544,54 @@ export default function ChiefAdminDashboard() {
   }
 
   const navItems = [
-    { id: 'home', label: 'WhatsApp Home' },
+    { id: 'home', label: 'Home' },
     { id: 'staff', label: 'HOD & Staff' },
-    { id: 'departments', label: 'Departments & HODs' },
-    { id: 'manage-departments', label: 'Edit / Delete Departments' },
-    { id: 'notices', label: 'Timed Notices' },
-    { id: 'students', label: 'Students & Excel' },
+    { id: 'departments', label: 'Departments' },
+    { id: 'manage-departments', label: 'Manage Depts' },
+    { id: 'notices', label: `Notices (${overview?.notices?.length || 0})` },
+    { id: 'students', label: 'Students' },
     { id: 'audit', label: 'Audit Logs' },
   ];
 
+  const dockItems = [
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'staff', label: 'Staff', icon: UserPlus },
+    { id: 'departments', label: 'Depts', icon: Building2 },
+    { id: 'manage-departments', label: 'Manage', icon: SlidersHorizontal },
+    {
+      id: 'notices',
+      label: 'Notices',
+      icon: Megaphone,
+      badge: overview?.notices?.length || 0,
+    },
+    { id: 'students', label: 'Students', icon: GraduationCap },
+    { id: 'audit', label: 'Audit', icon: Shield },
+    { id: 'profile', label: 'Profile', icon: UserCircle2 },
+  ];
+
+  const isHomeFullScreen = activeTab === 'home';
+
   return (
-    <div className="mu-dash-shell">
+    <div
+      className={`mu-dash-shell has-staff-dock ${
+        isHomeFullScreen ? 'is-fullscreen-chat' : ''
+      }`}
+    >
       <DashboardHeader
         subtitle="Chief Admin Control Center"
         navItems={navItems}
         activeNav={activeTab}
         onSelectNav={setActiveTab}
+        hideTopNav
         onOpenNotifications={() => setActiveTab('home')}
         isNotificationsActive={activeTab === 'home'}
         notificationCount={overview?.notices?.length || 0}
+        onOpenProfile={() => setActiveTab('profile')}
+        isProfileActive={activeTab === 'profile'}
       />
 
-      <main className="mu-dash-container">
-        {activeTab !== 'home' && (
-          <section className="mu-hero-banner">
-            <div>
-              <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-                University Chief Administration
-              </span>
-              <h2 className="font-serif">
-                {overview?.profile?.displayName || 'Chief Admin'}
-              </h2>
-              <div className="mu-hero-meta">
-                <span className="mu-hero-chip">
-                  <Shield size={14} />
-                  Role: Chief Admin
-                </span>
-                <span className="mu-hero-chip">
-                  Login ID: {overview?.profile?.loginId}
-                </span>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {feedback.text && (
+      <main className={`mu-dash-container ${isHomeFullScreen ? 'is-fullscreen-chat' : ''}`}>
+        {!isHomeFullScreen && feedback.text && (
           <div
             className={`mu-alert ${
               feedback.type === 'error' ? 'mu-alert-error' : 'mu-alert-success'
@@ -598,93 +606,104 @@ export default function ChiefAdminDashboard() {
           </div>
         )}
 
-        {activeTab !== 'home' && (
-          <section className="mu-stats-grid">
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Enrolled Students</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.totalStudents ?? 0}
-              </div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Department HODs</div>
-              <div className="mu-stat-value">{overview?.stats?.totalHods ?? 0}</div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Faculty / Teachers</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.totalTeachers ?? 0}
-              </div>
-            </div>
-            <div className="mu-stat-card">
-              <div className="mu-stat-label">Academic Notes</div>
-              <div className="mu-stat-value">
-                {overview?.stats?.totalNotes ?? 0}
-              </div>
-            </div>
-          </section>
-        )}
-
-        <div className="mu-tabs">
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'home' ? 'active' : ''}`}
-            onClick={() => setActiveTab('home')}
-          >
-            <Bell size={15} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
-            WhatsApp Home
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'staff' ? 'active' : ''}`}
-            onClick={() => setActiveTab('staff')}
-          >
-            HOD & Staff Management
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'departments' ? 'active' : ''}`}
-            onClick={() => setActiveTab('departments')}
-          >
-            Departments & HODs
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${
-              activeTab === 'manage-departments' ? 'active' : ''
-            }`}
-            onClick={() => setActiveTab('manage-departments')}
-          >
-            Edit / Delete Departments
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'notices' ? 'active' : ''}`}
-            onClick={() => setActiveTab('notices')}
-          >
-            Timed Notices ({overview?.notices?.length || 0})
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'students' ? 'active' : ''}`}
-            onClick={() => setActiveTab('students')}
-          >
-            Students & Excel Import
-          </button>
-          <button
-            type="button"
-            className={`mu-tab ${activeTab === 'audit' ? 'active' : ''}`}
-            onClick={() => setActiveTab('audit')}
-          >
-            Audit Logs
-          </button>
-        </div>
-
         {activeTab === 'home' && (
           <NotificationChatBoard
             departments={overview?.departments || []}
+            fullScreen
             onNoticesChanged={loadOverview}
           />
+        )}
+
+        {activeTab === 'profile' && (
+          <>
+            <section className="mu-hero-banner">
+              <div>
+                <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                  University Chief Administration
+                </span>
+                <h2 className="font-serif">
+                  {overview?.profile?.displayName || 'Chief Admin'}
+                </h2>
+                <div className="mu-hero-meta">
+                  <span className="mu-hero-chip">
+                    <Shield size={14} />
+                    Role: Chief Admin
+                  </span>
+                  <span className="mu-hero-chip">
+                    Login ID: {overview?.profile?.loginId}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            <section className="mu-stats-grid">
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Enrolled Students</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.totalStudents ?? 0}
+                </div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Department HODs</div>
+                <div className="mu-stat-value">{overview?.stats?.totalHods ?? 0}</div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Faculty / Teachers</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.totalTeachers ?? 0}
+                </div>
+              </div>
+              <div className="mu-stat-card">
+                <div className="mu-stat-label">Academic Notes</div>
+                <div className="mu-stat-value">
+                  {overview?.stats?.totalNotes ?? 0}
+                </div>
+              </div>
+            </section>
+
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <Shield size={18} />
+                  Quick Administration Links
+                </h3>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem' }}>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-primary"
+                  onClick={() => setActiveTab('home')}
+                >
+                  <Bell size={15} />
+                  Open Home Chat
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
+                  onClick={() => setActiveTab('staff')}
+                >
+                  <Users size={15} />
+                  HOD & Staff
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
+                  onClick={() => setActiveTab('departments')}
+                >
+                  <Building2 size={15} />
+                  Departments & HODs
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
+                  onClick={() => setActiveTab('students')}
+                >
+                  <FileSpreadsheet size={15} />
+                  Students & Excel
+                </button>
+              </div>
+            </section>
+          </>
         )}
 
         {activeTab === 'staff' && (
@@ -2111,6 +2130,12 @@ export default function ChiefAdminDashboard() {
           </div>
         </div>
       )}
+      <StaffBottomNav
+        items={dockItems}
+        activeId={activeTab}
+        onSelect={setActiveTab}
+        ariaLabel="Chief Admin Console Navigation"
+      />
     </div>
   );
 }

@@ -17,6 +17,7 @@ export default function DashboardHeader({
   activeNav,
   onSelectNav,
   hideMobileMenu = false,
+  hideTopNav = false,
   onOpenSearch,
   isSearchActive = false,
   searchValue = '',
@@ -25,6 +26,8 @@ export default function DashboardHeader({
   onOpenNotifications,
   isNotificationsActive = false,
   notificationCount = 0,
+  onOpenProfile,
+  isProfileActive = false,
 }) {
   const { userType, user, logout } = useAuth();
   const navigate = useNavigate();
@@ -216,17 +219,36 @@ export default function DashboardHeader({
           )}
         </div>
       ) : (
-        <>
-          {/* Staff / Standard Desktop Actions */}
-          <div className="mu-nav-actions mu-desktop-only">
+        <div className="mu-staff-header-controls">
+          {!hideTopNav && navItems.length > 0 && (
+            <nav className="mu-staff-top-nav mu-desktop-only" aria-label="Portal Navigation">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`mu-staff-nav-pill ${
+                    activeNav === item.id ? 'active' : ''
+                  }`}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSelectNav?.(item.id);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          )}
+
+          <div className="mu-staff-header-actions">
             {onOpenNotifications && (
               <button
                 type="button"
                 className={`mu-header-icon-btn mu-header-bell-btn ${
                   isNotificationsActive ? 'active' : ''
                 }`}
-                aria-label="Notifications and live chat"
-                title="Notifications & Live Chat"
+                aria-label="Home chat and notifications"
+                title="Home Chat & Notifications"
                 onClick={() => {
                   setMenuOpen(false);
                   onOpenNotifications();
@@ -240,58 +262,36 @@ export default function DashboardHeader({
                 )}
               </button>
             )}
-            <PWAInstallButton variant="header" />
-            {user && <span className="mu-badge">{identityLabel}</span>}
-            <button
-              type="button"
-              className="mu-btn mu-btn-danger mu-btn-sm"
-              onClick={handleLogout}
-            >
-              <LogOut size={15} />
-              Logout
-            </button>
-          </div>
 
-          {/* Mobile Floating Header Bell + Profile Icon Menu */}
-          {!hideMobileMenu && (
-            <div className="mu-mobile-header-actions mu-mobile-only">
-              {onOpenNotifications && (
-                <button
-                  type="button"
-                  className={`mu-header-icon-btn mu-header-bell-btn ${
-                    isNotificationsActive ? 'active' : ''
-                  }`}
-                  aria-label="Notifications and live chat"
-                  title="Notifications & Live Chat"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenNotifications();
-                  }}
-                >
-                  <Bell size={18} strokeWidth={2.2} />
-                  {notificationCount > 0 && (
-                    <span className="mu-header-notif-count">
-                      {notificationCount > 9 ? '9+' : notificationCount}
-                    </span>
-                  )}
-                </button>
-              )}
+            <div className="mu-desktop-only">
+              <PWAInstallButton variant="header" />
+            </div>
+
+            {!hideMobileMenu && (
               <div className="mu-mobile-menu-wrap" ref={menuRef}>
                 <button
                   type="button"
-                  className="mu-dots-btn mu-profile-icon-btn"
-                  aria-label="Open profile menu"
+                  className={`mu-dots-btn mu-profile-icon-btn mu-profile-trigger-btn ${
+                    isProfileActive ? 'active' : ''
+                  }`}
+                  aria-label="Open profile and navigation menu"
                   aria-expanded={menuOpen}
                   onClick={() => setMenuOpen((prev) => !prev)}
+                  title={identityLabel || 'Profile & Menu'}
                 >
-                  <UserCircle2 size={22} />
+                  <UserCircle2 size={21} />
+                  {user?.displayName && (
+                    <span className="mu-desktop-only mu-profile-trigger-name">
+                      {user.displayName}
+                    </span>
+                  )}
                 </button>
 
                 {menuOpen && (
                   <div className="mu-floating-menu" role="menu">
                     {user && (
                       <div className="mu-floating-menu-user">
-                        <User size={15} style={{ flexShrink: 0 }} />
+                        <User size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
                         <div>
                           <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
                             {userType === 'staff' ? user.displayName : user.fullName}
@@ -305,8 +305,25 @@ export default function DashboardHeader({
                       </div>
                     )}
 
-                    {navItems.length > 0 && (
+                    {(onOpenProfile || navItems.length > 0) && (
                       <div className="mu-floating-menu-section">
+                        {onOpenProfile && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={`mu-floating-menu-item ${
+                              isProfileActive ? 'active' : ''
+                            }`}
+                            onClick={() => {
+                              onOpenProfile();
+                              setMenuOpen(false);
+                            }}
+                          >
+                            <UserCircle2 size={15} />
+                            My Profile
+                          </button>
+                        )}
+
                         {navItems.map((item) => (
                           <button
                             key={item.id}
@@ -343,9 +360,9 @@ export default function DashboardHeader({
                   </div>
                 )}
               </div>
-            </div>
-          )}
-        </>
+            )}
+          </div>
+        </div>
       )}
     </header>
   );
