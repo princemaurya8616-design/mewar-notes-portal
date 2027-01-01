@@ -8834,5 +8834,101 @@ a:hover {
   }
 }
 
+/* Multi-file chat attachment tray with caption hint */
+.mu-feed-attach-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 14px;
+  background: #faf5ff;
+  border: 1px solid rgba(109, 27, 123, 0.16);
+}
+
+.mu-feed-attach-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mu-feed-attach-tray-count {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #6d1b7b;
+}
+
+.mu-feed-attach-clear-all {
+  border: 1px solid rgba(109, 27, 123, 0.22);
+  background: #ffffff;
+  color: #6d1b7b;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mu-feed-attach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.mu-feed-attach-list .mu-feed-attach-preview {
+  padding: 0.4rem 0.55rem;
+  background: #ffffff;
+}
+
+/* Multi-file chips in Notes / Syllabus modals */
+.mu-multi-file-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+  max-height: 145px;
+  overflow-y: auto;
+}
+
+.mu-multi-file-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.38rem 0.55rem;
+  border-radius: 10px;
+  background: #faf5ff;
+  border: 1px solid rgba(109, 27, 123, 0.16);
+  font-size: 0.78rem;
+  color: var(--text-main);
+}
+
+.mu-multi-file-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mu-multi-file-remove {
+  border: none;
+  background: transparent;
+  color: #6d1b7b;
+  cursor: pointer;
+  padding: 0.15rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+}
+
+.mu-multi-file-remove:hover {
+  background: rgba(109, 27, 123, 0.1);
+}
+
+
 
 

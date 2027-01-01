@@ -334,6 +334,8 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
       .toUpperCase();
     const summaryInput = String(req.body?.summary || '').trim();
     const allowReplace = String(req.body?.replace || '').toLowerCase() === 'true';
+    const allowMultiple =
+      String(req.body?.allowMultiple || '').toLowerCase() === 'true';
 
     // Check if this (department_code, course_filter, semester) slot already has a syllabus
     const { data: existingSyl, error: existingErr } = await supabaseAdmin
@@ -351,7 +353,7 @@ router.post('/syllabus', optionalSingleFileUpload, async (req, res) => {
 
     if (existingErr) throw existingErr;
 
-    if (existingSyl && !allowReplace) {
+    if (existingSyl && !allowReplace && !allowMultiple) {
       return res.status(409).json({
         error: `Syllabus for ${courseFilter} (${semester}) in ${departmentCode} is already uploaded by ${existingSyl.uploaded_by_name || 'faculty'}. Use "Replace Syllabus" to update it.`,
         existingSyllabus: existingSyl,

@@ -99,6 +99,7 @@ router.get('/overview', async (req, res) => {
         )
         .neq('action', '__PORTAL_CHAT_MESSAGE__')
         .neq('action', '__PORTAL_NOTICE__')
+        .neq('action', '__PORTAL_NOTICE_META__')
         .order('created_at', { ascending: false })
         .limit(25),
       fetchNoticesWithCompat({
@@ -1032,6 +1033,7 @@ router.post('/notices', async (req, res) => {
 
     const { data: notice, error } = await insertNoticeWithCompat({
       client: req.supabaseUser,
+      createdByRole: req.staff.role,
       payload: {
         title,
         message,

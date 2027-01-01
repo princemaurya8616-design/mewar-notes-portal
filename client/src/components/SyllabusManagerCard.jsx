@@ -5,9 +5,11 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  Paperclip,
   RefreshCw,
   Trash2,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { apiRequest } from '../services/api.js';
@@ -16,13 +18,23 @@ import {
   uploadFileToStorageDirect,
 } from '../utils/fileUpload.js';
 
-const SYLLABUS_YEARS = [
-  '1 YEAR',
-  '2 YEAR',
-  '3 YEAR',
-  '4 YEAR',
-  '5 YEAR',
-  'ALL',
+const SYLLABUS_TERMS = [
+  { value: '1 SEM', label: 'Semester 1 (1st Year • Sem 1)' },
+  { value: '2 SEM', label: 'Semester 2 (1st Year • Sem 2)' },
+  { value: '3 SEM', label: 'Semester 3 (2nd Year • Sem 1)' },
+  { value: '4 SEM', label: 'Semester 4 (2nd Year • Sem 2)' },
+  { value: '5 SEM', label: 'Semester 5 (3rd Year • Sem 1)' },
+  { value: '6 SEM', label: 'Semester 6 (3rd Year • Sem 2)' },
+  { value: '7 SEM', label: 'Semester 7 (4th Year • Sem 1)' },
+  { value: '8 SEM', label: 'Semester 8 (4th Year • Sem 2)' },
+  { value: '9 SEM', label: 'Semester 9 (5th Year • Sem 1)' },
+  { value: '10 SEM', label: 'Semester 10 (5th Year • Sem 2)' },
+  { value: '1 YEAR', label: '1 Year (Both Semesters Combined)' },
+  { value: '2 YEAR', label: '2 Year (Both Semesters Combined)' },
+  { value: '3 YEAR', label: '3 Year (Both Semesters Combined)' },
+  { value: '4 YEAR', label: '4 Year (Both Semesters Combined)' },
+  { value: '5 YEAR', label: '5 Year (Both Semesters Combined)' },
+  { value: 'ALL', label: 'All Years (Full Course)' },
 ];
 
 function getExtBadge(url) {
@@ -54,11 +66,10 @@ export default function SyllabusManagerCard({
     defaultDepartmentCode || 'CSE'
   );
   const [courseFilter, setCourseFilter] = useState(courseOptions[0] || 'BCA');
-  const [semester, setSemester] = useState('1 YEAR');
+  const [semester, setSemester] = useState('1 SEM');
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
-  const [file, setFile] = useState(null);
-  const [preparingFile, setPreparingFile] = useState(false);
+  const [files, setFiles] = useState([]);
   const [replaceTarget, setReplaceTarget] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [statusMsg, setStatusMsg] = useState({ type: '', text: '' });
@@ -81,7 +92,7 @@ export default function SyllabusManagerCard({
     [syllabi]
   );
 
-  // Detect if a syllabus already exists for the currently selected (Dept, Course, Year) slot
+  // Detect syllabi for the currently selected (Dept, Course, Term) slot
   const existingForSelectedSlot = useMemo(() => {
     return (
       sortedSyllabi.find(
@@ -95,28 +106,22 @@ export default function SyllabusManagerCard({
     );
   }, [sortedSyllabi, resolvedDept, courseFilter, semester]);
 
-  // If user switches Course/Year/Dept away from replaceTarget, clear replace mode automatically
   useEffect(() => {
     if (
       replaceTarget &&
-      (!existingForSelectedSlot || existingForSelectedSlot.id !== replaceTarget.id)
+      (!existingForSelectedSlot ||
+        !sortedSyllabi.some((s) => s.id === replaceTarget.id))
     ) {
       setReplaceTarget(null);
     }
-  }, [existingForSelectedSlot, replaceTarget]);
+  }, [existingForSelectedSlot, replaceTarget, sortedSyllabi]);
 
-  const isReplacing = Boolean(
-    replaceTarget &&
-      existingForSelectedSlot &&
-      replaceTarget.id === existingForSelectedSlot.id
-  );
-
-  const slotBlockedForNewUpload = Boolean(existingForSelectedSlot && !isReplacing);
+  const isReplacing = Boolean(replaceTarget);
+  const preparingAny = files.some((item) => item.preparing);
 
   const canModifySyllabus = (syl) => {
     if (!syl) return false;
     if (isChiefAdmin || isHod) return true;
-    // Any teacher within the same department (or original uploader) can replace
     if (
       String(syl.department_code || '').toUpperCase() ===
       String(defaultDepartmentCode || '').toUpperCase()
@@ -126,24 +131,42 @@ export default function SyllabusManagerCard({
     return Boolean(currentProfileId && syl.uploaded_by === currentProfileId);
   };
 
-  const handlePickFile = async (picked) => {
-    if (!picked) {
-      setFile(null);
-      return;
+  const handlePickFiles = (pickedList) => {
+    const picked = Array.from(pickedList || []).filter(Boolean);
+    if (picked.length === 0) return;
+
+    const listToAdd = isReplacing ? [picked[0]] : picked;
+    if (!title.trim() && listToAdd.length === 1) {
+      setTitle(listToAdd[0].name.replace(/\.[^.]+$/, ''));
     }
-    setFile(picked);
-    if (!title.trim()) {
-      setTitle(picked.name.replace(/\.[^.]+$/, ''));
-    }
-    setPreparingFile(true);
-    try {
-      const prepared = await prepareFileForUpload(picked);
-      if (prepared) setFile(prepared);
-    } catch {
-      // Keep original handle if buffering fails
-    } finally {
-      setPreparingFile(false);
-    }
+
+    const entries = listToAdd.map((rawFile, idx) => ({
+      id: `sylf-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file: rawFile,
+      preparing: true,
+    }));
+
+    setFiles((prev) => (isReplacing ? entries : [...prev, ...entries]));
+
+    entries.forEach((entry, idx) => {
+      prepareFileForUpload(listToAdd[idx])
+        .then((prepared) => {
+          setFiles((prev) =>
+            prev.map((item) =>
+              item.id === entry.id
+                ? { ...item, file: prepared || item.file, preparing: false }
+                : item
+            )
+          );
+        })
+        .catch(() => {
+          setFiles((prev) =>
+            prev.map((item) =>
+              item.id === entry.id ? { ...item, preparing: false } : item
+            )
+          );
+        });
+    });
   };
 
   const startReplaceMode = (syl) => {
@@ -151,9 +174,10 @@ export default function SyllabusManagerCard({
       setDepartmentCode(syl.department_code);
     }
     setCourseFilter(syl.course_filter || 'BCA');
-    setSemester(syl.semester || '1 YEAR');
+    setSemester(syl.semester || '1 SEM');
     setTitle(syl.title || '');
     setSummary(syl.summary || '');
+    setFiles([]);
     setReplaceTarget(syl);
     setStatusMsg({
       type: 'info',
@@ -166,88 +190,99 @@ export default function SyllabusManagerCard({
 
   const handleUpload = async (e) => {
     e.preventDefault();
+    if (preparingAny) return;
     setStatusMsg({ type: '', text: '' });
 
-    if (slotBlockedForNewUpload) {
+    const snapFiles = files.map((item) => item.file).filter(Boolean);
+    if (snapFiles.length === 0) {
       setStatusMsg({
         type: 'error',
-        text: `Syllabus for ${courseFilter} (${semester}) is already uploaded by ${
-          existingForSelectedSlot.uploaded_by_name || 'faculty'
-        }. Click "Replace Existing" to update it.`,
+        text: 'Please choose at least one syllabus file (all file formats supported).',
       });
       return;
     }
 
-    if (!file) {
-      setStatusMsg({
-        type: 'error',
-        text: 'Please choose a syllabus file (all file formats supported).',
-      });
-      return;
-    }
-
-    const snapFile = file;
     const snapDept = resolvedDept;
     const snapCourse = courseFilter;
     const snapSem = semester;
-    const snapTitle = title.trim() || snapFile.name.replace(/\.[^.]+$/, '');
+    const snapTitleBase = title.trim();
     const snapSummary = summary.trim();
     const snapReplaceId = isReplacing ? replaceTarget.id : null;
 
-    // Reset form immediately so upload finishes cleanly in background even if user navigates away
     setTitle('');
     setSummary('');
-    setFile(null);
+    setFiles([]);
     setReplaceTarget(null);
     setUploading(true);
 
     try {
-      const res = await startUploadTask({
-        label: snapReplaceId
-          ? `Replacing ${snapCourse} (${snapSem}) Syllabus`
-          : `Uploading ${snapCourse} (${snapSem}) Syllabus`,
-        kind: 'syllabus',
-        file: snapFile,
-        execute: async ({ preparedFile, onProgress }) => {
-          const endpoint = snapReplaceId
-            ? `/teacher/syllabus/${snapReplaceId}`
-            : '/teacher/syllabus';
-          const method = snapReplaceId ? 'PUT' : 'POST';
-          const readyFile = preparedFile || snapFile;
+      let lastRes = null;
+      for (let i = 0; i < snapFiles.length; i += 1) {
+        const snapFile = snapFiles[i];
+        const fileBase = snapFile.name.replace(/\.[^.]+$/, '');
+        const resolvedTitle =
+          snapFiles.length > 1
+            ? snapTitleBase
+              ? `${snapTitleBase} (${i + 1}/${snapFiles.length} - ${fileBase})`
+              : fileBase
+            : snapTitleBase || fileBase;
 
-          const uploaded = await uploadFileToStorageDirect({
-            file: readyFile,
-            urlEndpoint: '/teacher/notes/upload-url',
-            urlPayload: { departmentCode: snapDept, scope: 'syllabus' },
-            onProgress,
-          });
+        const res = await startUploadTask({
+          label: snapReplaceId
+            ? `Replacing ${snapCourse} (${snapSem}) Syllabus`
+            : snapFiles.length > 1
+              ? `Uploading Syllabus (${i + 1}/${snapFiles.length})`
+              : `Uploading ${snapCourse} (${snapSem}) Syllabus`,
+          kind: 'syllabus',
+          file: snapFile,
+          execute: async ({ preparedFile, onProgress }) => {
+            const endpoint =
+              snapReplaceId && i === 0
+                ? `/teacher/syllabus/${snapReplaceId}`
+                : '/teacher/syllabus';
+            const method = snapReplaceId && i === 0 ? 'PUT' : 'POST';
+            const readyFile = preparedFile || snapFile;
 
-          onProgress?.(99);
-          return apiRequest(endpoint, {
-            method,
-            body: JSON.stringify({
-              departmentCode: snapDept,
-              courseFilter: snapCourse,
-              semester: snapSem,
-              title: snapTitle,
-              summary: snapSummary,
-              replace: snapReplaceId ? 'true' : 'false',
-              resourceUrl: uploaded.publicUrl,
-              fileName: uploaded.fileName || readyFile?.name || snapTitle,
-            }),
-          });
-        },
-      });
+            const uploaded = await uploadFileToStorageDirect({
+              file: readyFile,
+              urlEndpoint: '/teacher/notes/upload-url',
+              urlPayload: { departmentCode: snapDept, scope: 'syllabus' },
+              fallbackEndpoint: '/teacher/notes/upload',
+              fallbackFields: { departmentCode: snapDept },
+              onProgress,
+            });
+
+            onProgress?.(99);
+            return apiRequest(endpoint, {
+              method,
+              body: JSON.stringify({
+                departmentCode: snapDept,
+                courseFilter: snapCourse,
+                semester: snapSem,
+                title: resolvedTitle,
+                summary: snapSummary,
+                replace: snapReplaceId && i === 0 ? 'true' : 'false',
+                allowMultiple: 'true',
+                resourceUrl: uploaded.publicUrl,
+                fileName: uploaded.fileName || readyFile?.name || resolvedTitle,
+              }),
+            });
+          },
+        });
+        lastRes = res;
+        if (res?.syllabus) {
+          onUploaded?.(res.syllabus);
+        }
+      }
 
       setStatusMsg({
         type: 'success',
         text: snapReplaceId
-          ? `Replaced syllabus "${res?.syllabus?.title || snapTitle}" for ${snapCourse} (${snapSem}).`
-          : `Uploaded syllabus "${res?.syllabus?.title || snapTitle}" for ${snapCourse} (${snapSem}).`,
+          ? `Replaced syllabus "${lastRes?.syllabus?.title || snapTitleBase}" for ${snapCourse} (${snapSem}).`
+          : snapFiles.length > 1
+            ? `Uploaded ${snapFiles.length} syllabus files for ${snapCourse} (${snapSem}).`
+            : `Uploaded syllabus "${lastRes?.syllabus?.title || snapTitleBase}" for ${snapCourse} (${snapSem}).`,
       });
-      if (res?.syllabus) {
-        onUploaded?.(res.syllabus);
-      }
     } catch (err) {
       setStatusMsg({
         type: 'error',
@@ -283,7 +318,7 @@ export default function SyllabusManagerCard({
             <span>Course Syllabus ({sortedSyllabi.length})</span>
           </h3>
           <p className="mu-card-subtitle">
-            One active syllabus per Course &amp; Year slot. Supports all formats (up to 50 MB) and updates Students live.
+            Upload Semester-wise (2 semesters per year) or Year-wise syllabus files. Multiple files &amp; all formats supported.
           </p>
         </div>
       </div>
@@ -315,11 +350,11 @@ export default function SyllabusManagerCard({
               <strong>
                 {courseFilter} ({semester}) • {resolvedDept}
               </strong>{' '}
-              already has a syllabus uploaded by{' '}
+              already has a syllabus by{' '}
               <strong>
                 {existingForSelectedSlot.uploaded_by_name || 'Faculty'}
               </strong>
-              . Duplicate uploads are disabled.
+              . You can add additional syllabus files or replace the existing one.
             </span>
           </div>
           {canModifySyllabus(existingForSelectedSlot) && (
@@ -387,7 +422,7 @@ export default function SyllabusManagerCard({
 
           <div className="mu-field">
             <label className="mu-label" htmlFor="syl-year">
-              Target Year
+              Target Semester / Year
             </label>
             <select
               id="syl-year"
@@ -395,9 +430,9 @@ export default function SyllabusManagerCard({
               value={semester}
               onChange={(e) => setSemester(e.target.value)}
             >
-              {SYLLABUS_YEARS.map((y) => (
-                <option key={y} value={y}>
-                  {y === 'ALL' ? 'All Years (Full Course)' : y}
+              {SYLLABUS_TERMS.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
                 </option>
               ))}
             </select>
@@ -411,10 +446,9 @@ export default function SyllabusManagerCard({
               id="syl-title"
               type="text"
               className="mu-input"
-              placeholder="e.g. BCA 1st Year Official Syllabus"
+              placeholder="e.g. BCA Semester 1 Official Syllabus"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              disabled={slotBlockedForNewUpload}
             />
           </div>
         </div>
@@ -422,32 +456,25 @@ export default function SyllabusManagerCard({
         <div className="mu-syllabus-upload-row">
           <label
             htmlFor="syl-file-input"
-            className={`mu-upload-dropzone mu-syl-dropzone ${
-              slotBlockedForNewUpload ? 'is-disabled' : ''
-            }`}
+            className="mu-upload-dropzone mu-syl-dropzone"
           >
             <UploadCloud size={20} style={{ flexShrink: 0 }} />
             <span>
-              {slotBlockedForNewUpload
-                ? 'Slot locked — Click "Replace Existing" above to update'
-                : file
-                  ? `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)${
-                      preparingFile ? ' • Preparing...' : ''
-                    }`
-                  : isReplacing
-                    ? 'Select Replacement Syllabus File (up to 50 MB)'
-                    : 'Select Syllabus File (Any Format Supported — up to 50 MB)'}
+              {files.length > 0
+                ? `${files.length} ${files.length === 1 ? 'file' : 'files'} selected — click to add more`
+                : isReplacing
+                  ? 'Select Replacement Syllabus File (up to 50 MB)'
+                  : 'Select One or Multiple Syllabus Files (Any Format Supported)'}
             </span>
           </label>
           <input
             id="syl-file-input"
             type="file"
             accept="*/*"
+            multiple={!isReplacing}
             style={{ display: 'none' }}
-            disabled={slotBlockedForNewUpload}
             onChange={(e) => {
-              const picked = e.target.files?.[0] || null;
-              handlePickFile(picked);
+              if (e.target.files?.length) handlePickFiles(e.target.files);
               e.target.value = '';
             }}
           />
@@ -455,7 +482,7 @@ export default function SyllabusManagerCard({
           <button
             type="submit"
             className="mu-btn mu-btn-primary mu-syl-submit-btn"
-            disabled={uploading || preparingFile || slotBlockedForNewUpload}
+            disabled={uploading || preparingAny}
           >
             {isReplacing ? <RefreshCw size={16} /> : <UploadCloud size={16} />}
             <span>
@@ -463,12 +490,37 @@ export default function SyllabusManagerCard({
                 ? 'Uploading...'
                 : isReplacing
                   ? 'Replace Syllabus'
-                  : slotBlockedForNewUpload
-                    ? 'Already Uploaded'
+                  : files.length > 1
+                    ? `Upload ${files.length} Syllabi`
                     : 'Upload Syllabus'}
             </span>
           </button>
         </div>
+
+        {files.length > 0 && (
+          <div className="mu-multi-file-chips">
+            {files.map((item) => (
+              <div key={item.id} className="mu-multi-file-chip">
+                <Paperclip size={13} />
+                <span className="mu-multi-file-name">
+                  {item.file.name} (
+                  {Math.max(1, Math.round((item.file.size || 0) / 1024))} KB
+                  {item.preparing ? ' • Preparing...' : ''})
+                </span>
+                <button
+                  type="button"
+                  className="mu-multi-file-remove"
+                  onClick={() =>
+                    setFiles((prev) => prev.filter((f) => f.id !== item.id))
+                  }
+                  aria-label={`Remove ${item.file.name}`}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </form>
 
       {sortedSyllabi.length > 0 && (

@@ -41,8 +41,8 @@ export async function cloneFileToMemory(file, fallbackMime = '') {
   if (!file) return file;
   if (file._inMemoryPrepared) return file;
   try {
-    // Buffer up to 50 MB into memory immediately on file pick
-    if (file.size <= 50 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
+    // Buffer small files (up to 8 MB) into RAM; larger files stream directly without risking mobile OOM page wipes
+    if (file.size <= 8 * 1024 * 1024 && typeof file.arrayBuffer === 'function') {
       const buf = await file.arrayBuffer();
       const cloned = new File([buf], file.name || 'attachment', {
         type: fallbackMime || file.type || 'application/octet-stream',

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -55,6 +55,8 @@ const YEAR_OPTIONS = [
   '6 SEM',
   '7 SEM',
   '8 SEM',
+  '9 SEM',
+  '10 SEM',
   'ALL',
 ];
 
@@ -102,6 +104,8 @@ async function uploadNoteFile(file, departmentCode, onProgress) {
 export default function HodDashboard() {
   const { startUploadTask } = useUploadManager();
   const [overview, setOverview] = useState(null);
+  const overviewRef = useRef(null);
+  overviewRef.current = overview;
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -132,7 +136,7 @@ export default function HodDashboard() {
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [noteForm, setNoteForm] = useState(EMPTY_NOTE_FORM);
-  const [noteFile, setNoteFile] = useState(null);
+  const [noteFiles, setNoteFiles] = useState([]);
   const [publishingNote, setPublishingNote] = useState(false);
 
   const [editNote, setEditNote] = useState(null);
@@ -141,7 +145,7 @@ export default function HodDashboard() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadOverview = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
+    if (!silent && !overviewRef.current) setLoading(true);
     try {
       const res = await apiRequest('/hod/overview');
       setOverview(res);
@@ -189,7 +193,8 @@ export default function HodDashboard() {
       },
     });
 
-    const onUploadComplete = () => {
+    const onUploadComplete = (e) => {
+      if (e?.detail?.kind === 'message') return;
       scheduleRefresh();
     };
     window.addEventListener('mu:upload-complete', onUploadComplete);
@@ -358,51 +363,118 @@ export default function HodDashboard() {
     }));
   };
 
+  const handlePickHodNoteFiles = (fileList) => {
+    const picked = Array.from(fileList || []).filter(Boolean);
+    if (picked.length === 0) return;
+
+    const entries = picked.map((rawFile, idx) => ({
+      id: `hnf-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file: rawFile,
+      preparing: true,
+    }));
+
+    setNoteFiles((prev) => [...prev, ...entries]);
+
+    entries.forEach((entry, idx) => {
+      prepareFileForUpload(picked[idx])
+        .then((prepared) => {
+          setNoteFiles((prev) =>
+            prev.map((item) =>
+              item.id === entry.id
+                ? { ...item, file: prepared || item.file, preparing: false }
+                : item
+            )
+          );
+        })
+        .catch(() => {
+          setNoteFiles((prev) =>
+            prev.map((item) =>
+              item.id === entry.id ? { ...item, preparing: false } : item
+            )
+          );
+        });
+    });
+  };
+
   const handlePublishNote = async (e) => {
     e.preventDefault();
+    if (noteFiles.some((f) => f.preparing)) return;
     setFeedback({ type: '', text: '' });
     const targetDept = noteForm.departmentCode || overview?.department?.code;
     const snapForm = { ...noteForm, departmentCode: targetDept };
-    const snapFile = noteFile;
+    const snapFiles = noteFiles.map((f) => f.file).filter(Boolean);
 
     setNoteForm({
       ...EMPTY_NOTE_FORM,
       departmentCode: overview?.department?.code || '',
     });
-    setNoteFile(null);
+    setNoteFiles([]);
     setPublishModalOpen(false);
     setPublishingNote(true);
 
     try {
-      await startUploadTask({
-        label: snapFile
-          ? `Uploading "${snapForm.title}"`
-          : `Publishing "${snapForm.title}"`,
-        kind: 'note',
-        file: snapFile,
-        execute: async ({ preparedFile, onProgress }) => {
-          let finalResourceUrl = snapForm.resourceUrl.trim();
-          const readyFile = preparedFile || snapFile;
-          if (readyFile) {
-            finalResourceUrl = await uploadNoteFile(
-              readyFile,
-              targetDept,
-              onProgress
-            );
-          }
-          return apiRequest('/teacher/notes', {
-            method: 'POST',
-            body: JSON.stringify({
-              ...snapForm,
-              resourceUrl: finalResourceUrl,
-            }),
+      if (snapFiles.length <= 1) {
+        const singleFile = snapFiles[0] || null;
+        await startUploadTask({
+          label: singleFile
+            ? `Uploading "${snapForm.title}"`
+            : `Publishing "${snapForm.title}"`,
+          kind: 'note',
+          file: singleFile,
+          execute: async ({ preparedFile, onProgress }) => {
+            let finalResourceUrl = snapForm.resourceUrl.trim();
+            const readyFile = preparedFile || singleFile;
+            if (readyFile) {
+              finalResourceUrl = await uploadNoteFile(
+                readyFile,
+                targetDept,
+                onProgress
+              );
+            }
+            return apiRequest('/teacher/notes', {
+              method: 'POST',
+              body: JSON.stringify({
+                ...snapForm,
+                resourceUrl: finalResourceUrl,
+              }),
+            });
+          },
+        });
+      } else {
+        for (let i = 0; i < snapFiles.length; i += 1) {
+          const itemFile = snapFiles[i];
+          const fileBase = (itemFile.name || `Part ${i + 1}`).replace(/\.[^.]+$/, '');
+          const noteTitle = `${snapForm.title.trim()} (${i + 1}/${snapFiles.length} - ${fileBase})`;
+          await startUploadTask({
+            label: `Uploading (${i + 1}/${snapFiles.length}) "${fileBase}"`,
+            kind: 'note',
+            file: itemFile,
+            execute: async ({ preparedFile, onProgress }) => {
+              const readyFile = preparedFile || itemFile;
+              const uploadedUrl = await uploadNoteFile(
+                readyFile,
+                targetDept,
+                onProgress
+              );
+              return apiRequest('/teacher/notes', {
+                method: 'POST',
+                body: JSON.stringify({
+                  ...snapForm,
+                  title: noteTitle,
+                  resourceUrl: uploadedUrl,
+                }),
+              });
+            },
           });
-        },
-      });
+        }
+      }
 
       setFeedback({
         type: 'success',
-        text: `Published "${snapForm.title}" for ${snapForm.courseFilter} (${snapForm.semester}).`,
+        text:
+          snapFiles.length > 1
+            ? `Published ${snapFiles.length} note files for ${snapForm.courseFilter} (${snapForm.semester}).`
+            : `Published "${snapForm.title}" for ${snapForm.courseFilter} (${snapForm.semester}).`,
       });
       await loadOverview({ silent: true });
     } catch (err) {
@@ -1587,30 +1659,55 @@ export default function HodDashboard() {
 
               <div className="mu-field">
                 <label className="mu-label" htmlFor="hod-note-file">
-                  Attach File (All Formats Supported — max 25MB)
+                  Attach Files (Multiple &amp; All Formats Supported — max 25MB each)
                 </label>
                 <label htmlFor="hod-note-file" className="mu-upload-dropzone">
                   <UploadCloud size={18} />
                   <span>
-                    {noteFile
-                      ? `${noteFile.name} (${(noteFile.size / 1024).toFixed(0)} KB)`
-                      : 'Click to upload any file from your device'}
+                    {noteFiles.length > 0
+                      ? `${noteFiles.length} ${
+                          noteFiles.length === 1 ? 'file' : 'files'
+                        } selected — click to add more`
+                      : 'Click to upload one or multiple files'}
                   </span>
                 </label>
                 <input
                   id="hod-note-file"
                   type="file"
                   accept="*/*"
+                  multiple
                   style={{ display: 'none' }}
-                  onChange={async (e) => {
-                    const picked = e.target.files?.[0] || null;
-                    setNoteFile(picked);
-                    if (picked) {
-                      const prepared = await prepareFileForUpload(picked).catch(() => null);
-                      if (prepared) setNoteFile(prepared);
-                    }
+                  onChange={(e) => {
+                    if (e.target.files?.length) handlePickHodNoteFiles(e.target.files);
+                    e.target.value = '';
                   }}
                 />
+                {noteFiles.length > 0 && (
+                  <div className="mu-multi-file-chips">
+                    {noteFiles.map((item) => (
+                      <div key={item.id} className="mu-multi-file-chip">
+                        <Paperclip size={13} />
+                        <span className="mu-multi-file-name">
+                          {item.file.name} (
+                          {Math.max(1, Math.round((item.file.size || 0) / 1024))} KB
+                          {item.preparing ? ' • Preparing...' : ''})
+                        </span>
+                        <button
+                          type="button"
+                          className="mu-multi-file-remove"
+                          onClick={() =>
+                            setNoteFiles((prev) =>
+                              prev.filter((f) => f.id !== item.id)
+                            )
+                          }
+                          aria-label={`Remove ${item.file.name}`}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="mu-field">
@@ -1649,9 +1746,13 @@ export default function HodDashboard() {
               <button
                 type="submit"
                 className="mu-btn mu-btn-primary mu-btn-full"
-                disabled={publishingNote}
+                disabled={publishingNote || noteFiles.some((f) => f.preparing)}
               >
-                {publishingNote ? 'Publishing...' : 'Publish Note'}
+                {publishingNote
+                  ? 'Publishing...'
+                  : noteFiles.length > 1
+                    ? `Publish ${noteFiles.length} Notes`
+                    : 'Publish Note'}
               </button>
             </form>
           </div>

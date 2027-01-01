@@ -365,6 +365,10 @@ export function useRealtimeMessages() {
                 urlPayload: {
                   departmentCode: departmentCode || currentActor?.departmentCode || 'ALL',
                 },
+                fallbackEndpoint: '/messages/upload',
+                fallbackFields: {
+                  departmentCode: departmentCode || currentActor?.departmentCode || 'ALL',
+                },
                 onProgress,
               });
 
@@ -437,11 +441,29 @@ export function useRealtimeMessages() {
   }, []);
 
   const mergeNotice = useCallback((notice) => {
-    setNotices((prev) => mergeByIdSorted(prev, notice, 'created_at', false));
+    setNotices((prev) => {
+      const next = mergeByIdSorted(prev, notice, 'created_at', false);
+      writeChatCache({
+        actor: actorRef.current,
+        ...capsRef.current,
+        messages: messagesRef.current,
+        notices: next,
+      });
+      return next;
+    });
   }, []);
 
   const removeNotice = useCallback((id) => {
-    setNotices((prev) => prev.filter((n) => n.id !== id));
+    setNotices((prev) => {
+      const next = prev.filter((n) => n.id !== id);
+      writeChatCache({
+        actor: actorRef.current,
+        ...capsRef.current,
+        messages: messagesRef.current,
+        notices: next,
+      });
+      return next;
+    });
   }, []);
 
   const markAllSeen = useCallback(() => {

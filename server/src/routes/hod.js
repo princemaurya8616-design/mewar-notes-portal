@@ -201,19 +201,26 @@ router.post('/notices', async (req, res) => {
 
     const hours = Math.max(0.25, Math.min(durationHours || 24, 720));
     const expiresAtDate = new Date(Date.now() + hours * 60 * 60 * 1000);
+    const hodDeptCode = String(req.staff.department_code || '').trim().toUpperCase();
+    if (!hodDeptCode) {
+      return res.status(403).json({
+        error: 'HOD account must be assigned to a department to publish notices.',
+      });
+    }
 
     const { data: notice, error } = await insertNoticeWithCompat({
       client: supabaseAdmin,
+      createdByRole: req.staff.role,
       payload: {
         title,
         message,
         audience,
-        department_code: req.staff.department_code,
+        department_code: hodDeptCode,
         is_emergency: isEmergency,
         expires_at: expiresAtDate.toISOString(),
         is_active: true,
         created_by: req.staff.id,
-        created_by_name: `${req.staff.display_name} (HOD ${req.staff.department_code})`,
+        created_by_name: `${req.staff.display_name} (HOD ${hodDeptCode})`,
       },
     });
 
@@ -229,7 +236,7 @@ router.post('/notices', async (req, res) => {
       targetType: 'notices',
       targetId: notice.id,
       metadata: {
-        departmentCode: req.staff.department_code,
+        departmentCode: hodDeptCode,
         audience,
         isEmergency,
       },
@@ -248,10 +255,11 @@ router.post('/notices', async (req, res) => {
  */
 router.delete('/notices/:id', async (req, res) => {
   try {
+    const hodDeptCode = String(req.staff.department_code || '').trim().toUpperCase();
     const { data: deleted, error } = await deleteNoticeWithCompat({
       client: supabaseAdmin,
       noticeId: req.params.id,
-      departmentCode: req.staff.department_code,
+      departmentCode: hodDeptCode,
       actorStaffId: req.staff.id,
     });
 
@@ -262,7 +270,7 @@ router.delete('/notices/:id', async (req, res) => {
       });
     }
 
-    broadcastNoticeDeleted(deleted.id, req.staff.department_code);
+    broadcastNoticeDeleted(deleted.id, hodDeptCode);
     return res.json({ ok: true, id: deleted.id });
   } catch (err) {
     console.error('HOD delete notice error:', err?.message || err);

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -48,6 +48,8 @@ const YEAR_OPTIONS = [
   '6 SEM',
   '7 SEM',
   '8 SEM',
+  '9 SEM',
+  '10 SEM',
   'ALL',
 ];
 
@@ -78,6 +80,8 @@ async function uploadFileToSupabase(file, departmentCode, onProgress) {
 export default function TeacherDashboard() {
   const { startUploadTask } = useUploadManager();
   const [overview, setOverview] = useState(null);
+  const overviewRef = useRef(null);
+  overviewRef.current = overview;
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
   // Strictly 2 pages: 'home' (Notifications & Live Chat) and 'notes' (Notes & Subjects Manager)
@@ -96,7 +100,7 @@ export default function TeacherDashboard() {
   // Publish Note Modal state
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [publishing, setPublishing] = useState(false);
 
   // View & Edit modals
@@ -107,7 +111,7 @@ export default function TeacherDashboard() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadOverview = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
+    if (!silent && !overviewRef.current) setLoading(true);
     try {
       const res = await apiRequest('/teacher/overview');
       setOverview(res);
@@ -154,7 +158,8 @@ export default function TeacherDashboard() {
       },
     });
 
-    const onUploadComplete = () => {
+    const onUploadComplete = (e) => {
+      if (e?.detail?.kind === 'message') return;
       scheduleRefresh();
     };
     window.addEventListener('mu:upload-complete', onUploadComplete);
@@ -236,11 +241,45 @@ export default function TeacherDashboard() {
     }));
   };
 
+  const handlePickNoteFiles = (fileList) => {
+    const picked = Array.from(fileList || []).filter(Boolean);
+    if (picked.length === 0) return;
+
+    const entries = picked.map((rawFile, idx) => ({
+      id: `nf-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file: rawFile,
+      preparing: true,
+    }));
+
+    setSelectedFiles((prev) => [...prev, ...entries]);
+
+    entries.forEach((entry, idx) => {
+      prepareFileForUpload(picked[idx])
+        .then((prepared) => {
+          setSelectedFiles((prev) =>
+            prev.map((item) =>
+              item.id === entry.id
+                ? { ...item, file: prepared || item.file, preparing: false }
+                : item
+            )
+          );
+        })
+        .catch(() => {
+          setSelectedFiles((prev) =>
+            prev.map((item) =>
+              item.id === entry.id ? { ...item, preparing: false } : item
+            )
+          );
+        });
+    });
+  };
+
   const handlePublish = async (e) => {
     e.preventDefault();
+    if (selectedFiles.some((f) => f.preparing)) return;
     setFeedback({ type: '', text: '' });
     const snapForm = { ...form };
-    const snapFile = selectedFile;
+    const snapFiles = selectedFiles.map((f) => f.file).filter(Boolean);
 
     // Close modal immediately and run in UploadManager so switching tabs or closing never aborts upload
     setForm((prev) => ({
@@ -249,40 +288,73 @@ export default function TeacherDashboard() {
       courseFilter: prev.courseFilter,
       semester: prev.semester,
     }));
-    setSelectedFile(null);
+    setSelectedFiles([]);
     setPublishModalOpen(false);
     setPublishing(true);
 
     try {
-      await startUploadTask({
-        label: snapFile
-          ? `Uploading "${snapForm.title}"`
-          : `Publishing "${snapForm.title}"`,
-        kind: 'note',
-        file: snapFile,
-        execute: async ({ preparedFile, onProgress }) => {
-          let finalResourceUrl = snapForm.resourceUrl.trim();
-          const readyFile = preparedFile || snapFile;
-          if (readyFile) {
-            finalResourceUrl = await uploadFileToSupabase(
-              readyFile,
-              snapForm.departmentCode,
-              onProgress
-            );
-          }
-          return apiRequest('/teacher/notes', {
-            method: 'POST',
-            body: JSON.stringify({
-              ...snapForm,
-              resourceUrl: finalResourceUrl,
-            }),
+      if (snapFiles.length <= 1) {
+        const singleFile = snapFiles[0] || null;
+        await startUploadTask({
+          label: singleFile
+            ? `Uploading "${snapForm.title}"`
+            : `Publishing "${snapForm.title}"`,
+          kind: 'note',
+          file: singleFile,
+          execute: async ({ preparedFile, onProgress }) => {
+            let finalResourceUrl = snapForm.resourceUrl.trim();
+            const readyFile = preparedFile || singleFile;
+            if (readyFile) {
+              finalResourceUrl = await uploadFileToSupabase(
+                readyFile,
+                snapForm.departmentCode,
+                onProgress
+              );
+            }
+            return apiRequest('/teacher/notes', {
+              method: 'POST',
+              body: JSON.stringify({
+                ...snapForm,
+                resourceUrl: finalResourceUrl,
+              }),
+            });
+          },
+        });
+      } else {
+        for (let i = 0; i < snapFiles.length; i += 1) {
+          const itemFile = snapFiles[i];
+          const fileBase = (itemFile.name || `Part ${i + 1}`).replace(/\.[^.]+$/, '');
+          const noteTitle = `${snapForm.title.trim()} (${i + 1}/${snapFiles.length} - ${fileBase})`;
+          await startUploadTask({
+            label: `Uploading (${i + 1}/${snapFiles.length}) "${fileBase}"`,
+            kind: 'note',
+            file: itemFile,
+            execute: async ({ preparedFile, onProgress }) => {
+              const readyFile = preparedFile || itemFile;
+              const uploadedUrl = await uploadFileToSupabase(
+                readyFile,
+                snapForm.departmentCode,
+                onProgress
+              );
+              return apiRequest('/teacher/notes', {
+                method: 'POST',
+                body: JSON.stringify({
+                  ...snapForm,
+                  title: noteTitle,
+                  resourceUrl: uploadedUrl,
+                }),
+              });
+            },
           });
-        },
-      });
+        }
+      }
 
       setFeedback({
         type: 'success',
-        text: `Published "${snapForm.title}" for ${snapForm.courseFilter} (${snapForm.semester}).`,
+        text:
+          snapFiles.length > 1
+            ? `Published ${snapFiles.length} note files for ${snapForm.courseFilter} (${snapForm.semester}).`
+            : `Published "${snapForm.title}" for ${snapForm.courseFilter} (${snapForm.semester}).`,
       });
       await loadOverview({ silent: true });
     } catch (err) {
@@ -1053,42 +1125,54 @@ export default function TeacherDashboard() {
 
               <div className="mu-field">
                 <label className="mu-label" htmlFor="tch-file">
-                  Upload File (All File Formats Supported — max 25MB)
+                  Upload Files (Multiple &amp; All Formats Supported — max 25MB each)
                 </label>
                 <label htmlFor="tch-file" className="mu-upload-dropzone">
                   <UploadCloud size={20} style={{ flexShrink: 0 }} />
                   <span>
-                    {selectedFile
-                      ? `${selectedFile.name} (${(
-                          selectedFile.size /
-                          (1024 * 1024)
-                        ).toFixed(2)} MB)`
-                      : 'Click to select any file from your device'}
+                    {selectedFiles.length > 0
+                      ? `${selectedFiles.length} ${
+                          selectedFiles.length === 1 ? 'file' : 'files'
+                        } selected — click to add more`
+                      : 'Click to select one or multiple files from your device'}
                   </span>
                 </label>
                 <input
                   id="tch-file"
                   type="file"
                   accept="*/*"
+                  multiple
                   style={{ display: 'none' }}
-                  onChange={async (e) => {
-                    const picked = e.target.files?.[0] || null;
-                    setSelectedFile(picked);
-                    if (picked) {
-                      const prepared = await prepareFileForUpload(picked).catch(() => null);
-                      if (prepared) setSelectedFile(prepared);
-                    }
+                  onChange={(e) => {
+                    if (e.target.files?.length) handlePickNoteFiles(e.target.files);
+                    e.target.value = '';
                   }}
                 />
-                {selectedFile && (
-                  <button
-                    type="button"
-                    className="mu-btn mu-btn-secondary mu-btn-sm"
-                    style={{ marginTop: '0.45rem' }}
-                    onClick={() => setSelectedFile(null)}
-                  >
-                    Clear File
-                  </button>
+                {selectedFiles.length > 0 && (
+                  <div className="mu-multi-file-chips">
+                    {selectedFiles.map((item) => (
+                      <div key={item.id} className="mu-multi-file-chip">
+                        <Paperclip size={13} />
+                        <span className="mu-multi-file-name">
+                          {item.file.name} (
+                          {Math.max(1, Math.round((item.file.size || 0) / 1024))} KB
+                          {item.preparing ? ' • Preparing...' : ''})
+                        </span>
+                        <button
+                          type="button"
+                          className="mu-multi-file-remove"
+                          onClick={() =>
+                            setSelectedFiles((prev) =>
+                              prev.filter((f) => f.id !== item.id)
+                            )
+                          }
+                          aria-label={`Remove ${item.file.name}`}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
 
@@ -1109,7 +1193,7 @@ export default function TeacherDashboard() {
 
               <div className="mu-field">
                 <label className="mu-label" htmlFor="tch-content">
-                  Lecture Notes Content (Optional if uploading a file)
+                  Lecture Notes Content (Optional if uploading files)
                 </label>
                 <textarea
                   id="tch-content"
@@ -1126,13 +1210,15 @@ export default function TeacherDashboard() {
               <button
                 type="submit"
                 className="mu-btn mu-btn-primary mu-btn-full"
-                disabled={publishing}
+                disabled={publishing || selectedFiles.some((f) => f.preparing)}
               >
                 {publishing
-                  ? selectedFile
-                    ? 'Uploading File & Publishing...'
+                  ? selectedFiles.length > 0
+                    ? 'Uploading Files & Publishing...'
                     : 'Publishing...'
-                  : 'Publish Note'}
+                  : selectedFiles.length > 1
+                    ? `Publish ${selectedFiles.length} Notes`
+                    : 'Publish Note'}
               </button>
             </form>
           </div>

@@ -379,9 +379,7 @@ function NotificationChatBoardInner({
   const [body, setBody] = useState('');
   const [showLinkInput, setShowLinkInput] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [filePreviewUrl, setFilePreviewUrl] = useState('');
-  const [preparingFile, setPreparingFile] = useState(false);
+  const [selectedAttachments, setSelectedAttachments] = useState([]);
   const [isEmergencyMsg, setIsEmergencyMsg] = useState(false);
   const [targetDept, setTargetDept] = useState('');
   const [sending, setSending] = useState(false);
@@ -411,6 +409,8 @@ function NotificationChatBoardInner({
   const searchInputRef = useRef(null);
   const streamRef = useRef(null);
   const bannerMenuRef = useRef(null);
+  const attachmentsRef = useRef([]);
+  attachmentsRef.current = selectedAttachments;
 
   useEffect(() => {
     if (!bannerMenuOpen) return undefined;
@@ -445,14 +445,15 @@ function NotificationChatBoardInner({
   }, [chatSearch]);
 
   useEffect(() => {
-    if (!selectedFile || !isImageFileLike(selectedFile)) {
-      setFilePreviewUrl('');
-      return undefined;
-    }
-    const url = URL.createObjectURL(selectedFile);
-    setFilePreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [selectedFile]);
+    return () => {
+      if (typeof URL === 'undefined') return;
+      for (const att of attachmentsRef.current || []) {
+        if (att?.previewUrl) {
+          URL.revokeObjectURL(att.previewUrl);
+        }
+      }
+    };
+  }, []);
 
   const activeDeptCode = departmentCode || actor?.departmentCode || '';
 
@@ -503,64 +504,140 @@ function NotificationChatBoardInner({
     );
   }, [notices, chatSearch]);
 
-  const handlePickFile = async (rawFile) => {
-    if (!rawFile) return;
+  const hasPreparingAttachments = selectedAttachments.some((a) => a.preparing);
+
+  const handlePickFiles = (rawFileList) => {
+    const picked = Array.from(rawFileList || []).filter(Boolean);
+    if (picked.length === 0) return;
     setActionError('');
-    setSelectedFile(rawFile);
-    setPreparingFile(true);
-    try {
-      const prepared = await prepareFileForUpload(rawFile);
-      if (prepared) {
-        setSelectedFile(prepared);
+
+    const newEntries = picked.map((rawFile, idx) => {
+      const id = `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl =
+        isImageFileLike(rawFile) && typeof URL !== 'undefined'
+          ? URL.createObjectURL(rawFile)
+          : '';
+      return {
+        id,
+        file: rawFile,
+        previewUrl,
+        preparing: true,
+      };
+    });
+
+    setSelectedAttachments((prev) => [...prev, ...newEntries]);
+
+    newEntries.forEach((entry, idx) => {
+      const rawFile = picked[idx];
+      prepareFileForUpload(rawFile)
+        .then((prepared) => {
+          setSelectedAttachments((prev) =>
+            prev.map((item) =>
+              item.id === entry.id
+                ? { ...item, file: prepared || item.file, preparing: false }
+                : item
+            )
+          );
+        })
+        .catch(() => {
+          setSelectedAttachments((prev) =>
+            prev.map((item) =>
+              item.id === entry.id ? { ...item, preparing: false } : item
+            )
+          );
+        });
+    });
+  };
+
+  const removeAttachment = (attId) => {
+    setSelectedAttachments((prev) => {
+      const target = prev.find((item) => item.id === attId);
+      if (target?.previewUrl && typeof URL !== 'undefined') {
+        URL.revokeObjectURL(target.previewUrl);
       }
-    } catch {
-      // Keep original file if browser optimization fails
-    } finally {
-      setPreparingFile(false);
-    }
+      return prev.filter((item) => item.id !== attId);
+    });
+  };
+
+  const clearAllAttachments = () => {
+    setSelectedAttachments((prev) => {
+      if (typeof URL !== 'undefined') {
+        for (const item of prev) {
+          if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+      }
+      return [];
+    });
   };
 
   const submitBroadcast = async () => {
-    if (preparingFile) return;
+    if (hasPreparingAttachments) return;
     setActionError('');
     setJustSentNotice(false);
 
     const payloadBody = body;
     const payloadLink = linkUrl;
-    const payloadFile = selectedFile;
+    const payloadAttachments = [...selectedAttachments];
     const payloadEmergency = isEmergencyMsg;
     const payloadDept =
       actor?.role === 'chief_admin' && targetDept ? targetDept : null;
 
-    if (!payloadBody.trim() && !payloadLink.trim() && !payloadFile) {
-      setActionError('Type a message, attach a photo/file, or add a link.');
+    if (
+      !payloadBody.trim() &&
+      !payloadLink.trim() &&
+      payloadAttachments.length === 0
+    ) {
+      setActionError('Type a message, attach photos/files, or add a link.');
       return;
     }
 
     setBody('');
     setLinkUrl('');
     setShowLinkInput(false);
-    setSelectedFile(null);
+    setSelectedAttachments([]);
     setIsEmergencyMsg(false);
     setSending(true);
 
+    let sentCount = 0;
     try {
-      await sendMessage({
-        body: payloadBody,
-        linkUrl: payloadLink,
-        file: payloadFile,
-        messageType: payloadEmergency ? 'emergency' : 'text',
-        departmentCode: payloadDept,
-      });
+      if (payloadAttachments.length === 0) {
+        await sendMessage({
+          body: payloadBody,
+          linkUrl: payloadLink,
+          file: null,
+          messageType: payloadEmergency ? 'emergency' : 'text',
+          departmentCode: payloadDept,
+        });
+      } else {
+        for (let i = 0; i < payloadAttachments.length; i += 1) {
+          const att = payloadAttachments[i];
+          await sendMessage({
+            body: i === 0 ? payloadBody : '',
+            linkUrl: i === 0 ? payloadLink : '',
+            file: att.file,
+            messageType: payloadEmergency ? 'emergency' : 'text',
+            departmentCode: payloadDept,
+          });
+          sentCount += 1;
+          if (att.previewUrl && typeof URL !== 'undefined') {
+            URL.revokeObjectURL(att.previewUrl);
+          }
+        }
+      }
+
       if (isStaffHomeMode) {
         setJustSentNotice(true);
       }
     } catch (err) {
       setActionError(err.message || 'Unable to send message.');
-      setBody(payloadBody);
-      setLinkUrl(payloadLink);
-      if (payloadLink) setShowLinkInput(true);
-      setSelectedFile(payloadFile);
+      if (sentCount === 0) {
+        setBody(payloadBody);
+        setLinkUrl(payloadLink);
+        if (payloadLink) setShowLinkInput(true);
+      }
+      if (payloadAttachments.length > sentCount) {
+        setSelectedAttachments(payloadAttachments.slice(sentCount));
+      }
       setIsEmergencyMsg(payloadEmergency);
     } finally {
       setSending(false);
@@ -925,7 +1002,9 @@ function NotificationChatBoardInner({
   const canDeleteNoticeItem = (n) => {
     if (actor?.role === 'chief_admin') return true;
     if (actor?.role === 'hod') {
-      return Boolean(n.department_code && n.department_code === activeDeptCode);
+      const noticeDept = String(n.department_code || '').trim().toUpperCase();
+      const ownDept = String(activeDeptCode || '').trim().toUpperCase();
+      return Boolean(noticeDept && ownDept && noticeDept === ownDept);
     }
     return false;
   };
@@ -1240,36 +1319,56 @@ function NotificationChatBoardInner({
         </div>
       )}
 
-      {selectedFile && (
-        <div className="mu-feed-attach-preview">
-          {filePreviewUrl ? (
-            <img
-              src={filePreviewUrl}
-              alt={selectedFile.name}
-              className="mu-feed-attach-thumb"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <span className="mu-feed-attach-file-icon">
-              <Paperclip size={16} />
+      {selectedAttachments.length > 0 && (
+        <div className="mu-feed-attach-tray">
+          <div className="mu-feed-attach-tray-head">
+            <span className="mu-feed-attach-tray-count">
+              {selectedAttachments.length}{' '}
+              {selectedAttachments.length === 1 ? 'Attachment' : 'Attachments'} selected • Add caption below
             </span>
-          )}
-          <div className="mu-feed-attach-info">
-            <strong>{selectedFile.name}</strong>
-            <span>
-              {preparingFile
-                ? 'Optimizing attachment...'
-                : `${Math.max(1, Math.round(selectedFile.size / 1024))} KB • Ready`}
-            </span>
+            <button
+              type="button"
+              className="mu-feed-attach-clear-all"
+              onClick={clearAllAttachments}
+            >
+              Clear All
+            </button>
           </div>
-          <button
-            type="button"
-            className="mu-feed-attach-clear"
-            onClick={() => setSelectedFile(null)}
-            aria-label="Remove attachment"
-          >
-            <X size={16} />
-          </button>
+
+          <div className="mu-feed-attach-list">
+            {selectedAttachments.map((att) => (
+              <div key={att.id} className="mu-feed-attach-preview">
+                {att.previewUrl ? (
+                  <img
+                    src={att.previewUrl}
+                    alt={att.file?.name || 'Attachment'}
+                    className="mu-feed-attach-thumb"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="mu-feed-attach-file-icon">
+                    <Paperclip size={16} />
+                  </span>
+                )}
+                <div className="mu-feed-attach-info">
+                  <strong>{att.file?.name || 'Attachment'}</strong>
+                  <span>
+                    {att.preparing
+                      ? 'Preparing...'
+                      : `${Math.max(1, Math.round((att.file?.size || 0) / 1024))} KB • Ready`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="mu-feed-attach-clear"
+                  onClick={() => removeAttachment(att.id)}
+                  aria-label={`Remove ${att.file?.name || 'attachment'}`}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1303,10 +1402,10 @@ function NotificationChatBoardInner({
             ref={imageInputRef}
             type="file"
             accept="image/*"
+            multiple
             style={{ display: 'none' }}
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handlePickFile(f);
+              if (e.target.files?.length) handlePickFiles(e.target.files);
               e.target.value = '';
             }}
           />
@@ -1314,10 +1413,10 @@ function NotificationChatBoardInner({
             ref={fileInputRef}
             type="file"
             accept="*/*"
+            multiple
             style={{ display: 'none' }}
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handlePickFile(f);
+              if (e.target.files?.length) handlePickFiles(e.target.files);
               e.target.value = '';
             }}
           />
@@ -1326,14 +1425,16 @@ function NotificationChatBoardInner({
             type="text"
             className="mu-wa-pill-text-input"
             placeholder={
-              isEmergencyMsg
-                ? `Urgent message for ${targetDept || activeDeptCode || 'campus'}...`
-                : 'Send message'
+              selectedAttachments.length > 0
+                ? 'Write a caption for your photo/file (optional)...'
+                : isEmergencyMsg
+                  ? `Urgent message for ${targetDept || activeDeptCode || 'campus'}...`
+                  : 'Send message'
             }
             value={body}
             onChange={(e) => setBody(e.target.value)}
             maxLength={2000}
-            aria-label="Type message"
+            aria-label={selectedAttachments.length > 0 ? 'Write caption' : 'Type message'}
           />
 
           <div className="mu-wa-pill-inline-tools">
@@ -1350,8 +1451,8 @@ function NotificationChatBoardInner({
             <button
               type="button"
               className="mu-wa-inline-ico-btn"
-              title="Attach Document (PDF, DOCX, PPTX...)"
-              aria-label="Attach File"
+              title="Attach Files (Multiple Supported)"
+              aria-label="Attach Files"
               onClick={() => fileInputRef.current?.click()}
             >
               <Paperclip size={17} />
@@ -1360,8 +1461,8 @@ function NotificationChatBoardInner({
             <button
               type="button"
               className="mu-wa-inline-ico-btn"
-              title="Attach Photo"
-              aria-label="Attach Photo"
+              title="Attach Photos (Multiple Supported)"
+              aria-label="Attach Photos"
               onClick={() => imageInputRef.current?.click()}
             >
               <ImageIcon size={17} />
@@ -1384,9 +1485,9 @@ function NotificationChatBoardInner({
         <button
           type="submit"
           className={`mu-wa-circle-send-btn ${isEmergencyMsg ? 'is-emergency' : ''}`}
-          disabled={sending || preparingFile}
+          disabled={sending || hasPreparingAttachments}
           aria-label="Send message"
-          title={preparingFile ? 'Preparing attachment...' : 'Send message'}
+          title={hasPreparingAttachments ? 'Preparing attachments...' : 'Send message'}
         >
           <Send size={18} />
         </button>

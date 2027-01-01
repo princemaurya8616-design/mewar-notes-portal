@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -116,6 +116,8 @@ function generateStaffCredentials(role, deptCode) {
 export default function ChiefAdminDashboard() {
   const { startUploadTask } = useUploadManager();
   const [overview, setOverview] = useState(null);
+  const overviewRef = useRef(null);
+  overviewRef.current = overview;
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -170,8 +172,10 @@ export default function ChiefAdminDashboard() {
   const [resetTarget, setResetTarget] = useState(null);
   const [newPassword, setNewPassword] = useState('');
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
+  const loadOverview = useCallback(async ({ silent = false } = {}) => {
+    if (!silent && !overviewRef.current) {
+      setLoading(true);
+    }
     try {
       const res = await apiRequest('/chief-admin/overview');
       setOverview(res);
@@ -197,7 +201,7 @@ export default function ChiefAdminDashboard() {
     const scheduleRefresh = () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        loadOverview();
+        loadOverview({ silent: true });
       }, 180);
     };
 
@@ -213,7 +217,10 @@ export default function ChiefAdminDashboard() {
       },
     });
 
-    const onUploadDone = () => scheduleRefresh();
+    const onUploadDone = (e) => {
+      if (e?.detail?.kind === 'message') return;
+      scheduleRefresh();
+    };
     window.addEventListener('mu:upload-complete', onUploadDone);
 
     return () => {
@@ -503,7 +510,7 @@ export default function ChiefAdminDashboard() {
     setFeedback({ type: '', text: '' });
     setPublishingNotice(true);
     try {
-      await apiRequest('/chief-admin/notices', {
+      const res = await apiRequest('/chief-admin/notices', {
         method: 'POST',
         body: JSON.stringify({
           title: noticeTitle,
@@ -514,6 +521,9 @@ export default function ChiefAdminDashboard() {
           durationHours: Number(noticeHours),
         }),
       });
+      if (res?.notice) {
+        realtime.mergeNotice?.(res.notice);
+      }
       setFeedback({
         type: 'success',
         text: noticeIsEmergency
@@ -524,7 +534,7 @@ export default function ChiefAdminDashboard() {
       setNoticeMsg('');
       setNoticeDept('');
       setNoticeIsEmergency(false);
-      await loadOverview();
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -535,7 +545,8 @@ export default function ChiefAdminDashboard() {
   const handleDeleteNotice = async (noticeId) => {
     try {
       await apiRequest(`/chief-admin/notices/${noticeId}`, { method: 'DELETE' });
-      await loadOverview();
+      realtime.removeNotice?.(noticeId);
+      await loadOverview({ silent: true });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     }
@@ -695,7 +706,7 @@ export default function ChiefAdminDashboard() {
               realtime.markAllSeen?.();
               setActiveTab('chat');
             }}
-            onNoticesChanged={loadOverview}
+            onNoticesChanged={() => loadOverview({ silent: true })}
           />
         )}
 
@@ -707,7 +718,7 @@ export default function ChiefAdminDashboard() {
             mode="chat"
             onBack={() => setActiveTab('home')}
             realtimeState={realtime}
-            onNoticesChanged={loadOverview}
+            onNoticesChanged={() => loadOverview({ silent: true })}
           />
         )}
 

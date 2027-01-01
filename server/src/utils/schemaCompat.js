@@ -108,19 +108,128 @@ export async function fetchStaffListWithCompat(queryBuilderFn) {
   };
 }
 
-function enrichNoticeRow(row) {
-  if (!row) return row;
-  const meta = fallbackNoticeMeta.get(row.id);
-  return {
-    department_code: meta ? meta.department_code : row.department_code ?? null,
-    is_emergency: meta ? meta.is_emergency : Boolean(row.is_emergency),
-    ...row,
-    ...(meta
-      ? {
-          department_code: meta.department_code,
-          is_emergency: meta.is_emergency,
+const PORTAL_NOTICE_META_ACTION = '__PORTAL_NOTICE_META__';
+
+function normDeptCode(val) {
+  const s = String(val || '').trim().toUpperCase();
+  return s || null;
+}
+
+function extractHodDeptFromCreatorName(name) {
+  const match = String(name || '').match(/\(HOD\s+([A-Z0-9_-]+)\)/i);
+  return match ? normDeptCode(match[1]) : null;
+}
+
+async function resolveNoticeMetaExtras(rows) {
+  const result = new Map();
+  if (!Array.isArray(rows) || rows.length === 0) return result;
+
+  const needLookupIds = [];
+  const needCreatorIds = new Set();
+
+  for (const row of rows) {
+    if (!row?.id) continue;
+    const memMeta = fallbackNoticeMeta.get(row.id);
+    if (memMeta) {
+      result.set(row.id, memMeta);
+      continue;
+    }
+    const rowDept = normDeptCode(row.department_code);
+    if (rowDept) {
+      result.set(row.id, {
+        department_code: rowDept,
+        is_emergency: Boolean(row.is_emergency),
+        created_by_role: null,
+      });
+      continue;
+    }
+    const parsedFromName = extractHodDeptFromCreatorName(row.created_by_name);
+    if (parsedFromName) {
+      result.set(row.id, {
+        department_code: parsedFromName,
+        is_emergency: Boolean(row.is_emergency),
+        created_by_role: 'hod',
+      });
+      continue;
+    }
+    needLookupIds.push(row.id);
+    if (row.created_by) needCreatorIds.add(row.created_by);
+  }
+
+  if (needLookupIds.length > 0 && !isUsingMockDatabase()) {
+    try {
+      const { data: metaRows } = await supabaseAdmin
+        .from('audit_logs')
+        .select('target_id, actor_role, metadata')
+        .eq('action', PORTAL_NOTICE_META_ACTION)
+        .in('target_id', needLookupIds);
+
+      for (const mr of metaRows || []) {
+        const nid = mr.metadata?.notice_id || mr.target_id;
+        if (!nid) continue;
+        const resolved = {
+          department_code: normDeptCode(mr.metadata?.department_code),
+          is_emergency: Boolean(mr.metadata?.is_emergency),
+          created_by_role: mr.metadata?.created_by_role || mr.actor_role || null,
+        };
+        result.set(nid, resolved);
+        fallbackNoticeMeta.set(nid, resolved);
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  // Safety check: if a notice still has no department_code, inspect creator staff_profiles
+  // so an HOD/teacher notice never leaks campus-wide across departments.
+  const unresolvedCreatorIds = new Set();
+  for (const row of rows) {
+    if (!row?.id || !row.created_by) continue;
+    if (!result.has(row.id) && !normDeptCode(row.department_code)) {
+      unresolvedCreatorIds.add(row.created_by);
+    }
+  }
+
+  if (unresolvedCreatorIds.size > 0 && !isUsingMockDatabase()) {
+    try {
+      const { data: creators } = await supabaseAdmin
+        .from('staff_profiles')
+        .select('id, role, department_code')
+        .in('id', Array.from(unresolvedCreatorIds));
+
+      const creatorMap = new Map((creators || []).map((c) => [c.id, c]));
+      for (const row of rows) {
+        if (!row?.id || result.has(row.id) || !row.created_by) continue;
+        const creator = creatorMap.get(row.created_by);
+        if (creator && creator.role !== 'chief_admin') {
+          const resolved = {
+            department_code: normDeptCode(creator.department_code) || '__SCOPED__',
+            is_emergency: Boolean(row.is_emergency),
+            created_by_role: creator.role,
+          };
+          result.set(row.id, resolved);
+          fallbackNoticeMeta.set(row.id, resolved);
         }
-      : {}),
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  return result;
+}
+
+function enrichNoticeRow(row, extraMetaMap = null) {
+  if (!row) return row;
+  const meta = extraMetaMap?.get(row.id) || fallbackNoticeMeta.get(row.id);
+  const resolvedDept =
+    meta?.department_code !== undefined
+      ? meta.department_code
+      : normDeptCode(row.department_code) || extractHodDeptFromCreatorName(row.created_by_name);
+  return {
+    ...row,
+    department_code: resolvedDept,
+    is_emergency: meta ? Boolean(meta.is_emergency) : Boolean(row.is_emergency),
   };
 }
 
@@ -131,7 +240,7 @@ function auditRowToNotice(row) {
     title: m.title || '',
     message: m.message || '',
     audience: m.audience || 'both',
-    department_code: m.department_code ?? null,
+    department_code: normDeptCode(m.department_code) || extractHodDeptFromCreatorName(m.created_by_name),
     is_emergency: Boolean(m.is_emergency),
     expires_at: m.expires_at,
     is_active: m.is_active !== false,
@@ -149,6 +258,7 @@ export async function fetchNoticesWithCompat({
   includeChiefAll = false,
 }) {
   const nowIso = new Date().toISOString();
+  const normDept = normDeptCode(departmentCode);
 
   let q = client
     .from('notices')
@@ -165,12 +275,22 @@ export async function fetchNoticesWithCompat({
   } else if (audienceFilter) {
     q = q.eq('audience', audienceFilter);
   }
-  if (!includeChiefAll && departmentCode) {
-    q = q.or(`department_code.is.null,department_code.eq.${departmentCode}`);
+  if (!includeChiefAll && normDept) {
+    q = q.or(`department_code.is.null,department_code.eq.${normDept}`);
   }
 
   const res = await q;
-  if (!res.error) return { data: res.data || [], error: null };
+  if (!res.error) {
+    const rawRows = res.data || [];
+    const extraMeta = await resolveNoticeMetaExtras(rawRows);
+    const filtered = rawRows
+      .map((row) => enrichNoticeRow(row, extraMeta))
+      .filter((n) => {
+        if (includeChiefAll || !normDept) return true;
+        return !n.department_code || normDeptCode(n.department_code) === normDept;
+      });
+    return { data: filtered, error: null };
+  }
   if (!isSchemaMismatchError(res.error)) return { data: [], error: res.error };
 
   // Fallback for 001 notices schema (columns department_code/is_emergency missing)
@@ -192,10 +312,14 @@ export async function fetchNoticesWithCompat({
 
   const fallback = await fq;
   if (!fallback.error) {
-    const enriched = (fallback.data || []).map(enrichNoticeRow).filter((n) => {
-      if (includeChiefAll || !departmentCode) return true;
-      return !n.department_code || n.department_code === departmentCode;
-    });
+    const rawRows = fallback.data || [];
+    const extraMeta = await resolveNoticeMetaExtras(rawRows);
+    const enriched = rawRows
+      .map((row) => enrichNoticeRow(row, extraMeta))
+      .filter((n) => {
+        if (includeChiefAll || !normDept) return true;
+        return !n.department_code || normDeptCode(n.department_code) === normDept;
+      });
     return { data: enriched, error: null };
   }
 
@@ -224,8 +348,8 @@ export async function fetchNoticesWithCompat({
         if (typeof audienceFilter === 'string' && n.audience !== audienceFilter) {
           return false;
         }
-        if (!includeChiefAll && departmentCode) {
-          return !n.department_code || n.department_code === departmentCode;
+        if (!includeChiefAll && normDept) {
+          return !n.department_code || normDeptCode(n.department_code) === normDept;
         }
         return true;
       });
@@ -244,8 +368,8 @@ export async function fetchNoticesWithCompat({
     if (typeof audienceFilter === 'string' && n.audience !== audienceFilter) {
       return false;
     }
-    if (!includeChiefAll && departmentCode) {
-      return !n.department_code || n.department_code === departmentCode;
+    if (!includeChiefAll && normDept) {
+      return !n.department_code || normDeptCode(n.department_code) === normDept;
     }
     return true;
   });
@@ -255,10 +379,24 @@ export async function fetchNoticesWithCompat({
 export async function insertNoticeWithCompat({
   client = supabaseAdmin,
   payload,
+  createdByRole = null,
 }) {
+  const normalizedDept = normDeptCode(payload.department_code);
+  const cleanPayload = {
+    title: payload.title,
+    message: payload.message,
+    audience: payload.audience,
+    department_code: normalizedDept,
+    is_emergency: Boolean(payload.is_emergency),
+    expires_at: payload.expires_at,
+    is_active: payload.is_active ?? true,
+    created_by: payload.created_by,
+    created_by_name: payload.created_by_name,
+  };
+
   const res = await client
     .from('notices')
-    .insert(payload)
+    .insert(cleanPayload)
     .select(
       'id, title, message, audience, department_code, is_emergency, expires_at, is_active, created_by, created_by_name, created_at'
     )
@@ -268,13 +406,13 @@ export async function insertNoticeWithCompat({
   if (!isSchemaMismatchError(res.error)) return res;
 
   const legacyPayload = {
-    title: payload.title,
-    message: payload.message,
-    audience: payload.audience,
-    expires_at: payload.expires_at,
-    is_active: payload.is_active ?? true,
-    created_by: payload.created_by,
-    created_by_name: payload.created_by_name,
+    title: cleanPayload.title,
+    message: cleanPayload.message,
+    audience: cleanPayload.audience,
+    expires_at: cleanPayload.expires_at,
+    is_active: cleanPayload.is_active,
+    created_by: cleanPayload.created_by,
+    created_by_name: cleanPayload.created_by_name,
   };
 
   const fallback = await client
@@ -286,16 +424,33 @@ export async function insertNoticeWithCompat({
     .single();
 
   if (!fallback.error && fallback.data) {
-    fallbackNoticeMeta.set(fallback.data.id, {
-      department_code: payload.department_code || null,
-      is_emergency: Boolean(payload.is_emergency),
-    });
+    const metaObj = {
+      notice_id: fallback.data.id,
+      department_code: normalizedDept,
+      is_emergency: cleanPayload.is_emergency,
+      created_by_role: createdByRole || null,
+    };
+    fallbackNoticeMeta.set(fallback.data.id, metaObj);
+
+    if (!isUsingMockDatabase()) {
+      await supabaseAdmin
+        .from('audit_logs')
+        .insert({
+          actor_staff_id: cleanPayload.created_by || null,
+          actor_role: createdByRole || null,
+          action: PORTAL_NOTICE_META_ACTION,
+          target_type: 'notices',
+          target_id: String(fallback.data.id),
+          metadata: metaObj,
+        })
+        .catch(() => {});
+    }
 
     return {
       data: {
         ...fallback.data,
-        department_code: payload.department_code || null,
-        is_emergency: Boolean(payload.is_emergency),
+        department_code: normalizedDept,
+        is_emergency: cleanPayload.is_emergency,
       },
       error: null,
     };
@@ -310,11 +465,12 @@ export async function insertNoticeWithCompat({
     const { data: inserted, error: dbErr } = await supabaseAdmin
       .from('audit_logs')
       .insert({
-        actor_staff_id: payload.created_by || null,
+        actor_staff_id: cleanPayload.created_by || null,
+        actor_role: createdByRole || null,
         action: PORTAL_NOTICE_ACTION,
         target_type: 'notices',
-        target_id: payload.department_code || 'ALL',
-        metadata: payload,
+        target_id: normalizedDept || 'ALL',
+        metadata: cleanPayload,
       })
       .select('id, actor_staff_id, metadata, created_at')
       .single();
@@ -326,7 +482,7 @@ export async function insertNoticeWithCompat({
 
   const created = {
     id: crypto.randomUUID(),
-    ...payload,
+    ...cleanPayload,
     created_at: new Date().toISOString(),
   };
   mockOnlyNotices.unshift(created);
@@ -339,22 +495,45 @@ export async function deleteNoticeWithCompat({
   departmentCode = null,
   actorStaffId = null,
 }) {
+  const normDept = normDeptCode(departmentCode);
+
   let q = client.from('notices').delete().eq('id', noticeId);
-  if (departmentCode) {
-    q = q.eq('department_code', departmentCode);
+  if (normDept) {
+    q = q.eq('department_code', normDept);
   }
   const res = await q.select('id, department_code').maybeSingle();
 
   if (!res.error) {
     fallbackNoticeMeta.delete(noticeId);
+    if (!isUsingMockDatabase()) {
+      supabaseAdmin
+        .from('audit_logs')
+        .delete()
+        .eq('action', PORTAL_NOTICE_META_ACTION)
+        .eq('target_id', String(noticeId))
+        .catch(() => {});
+    }
     return res;
   }
   if (!isSchemaMismatchError(res.error)) return res;
 
   // Fallback when department_code column doesn't exist yet
-  if (departmentCode) {
-    const meta = fallbackNoticeMeta.get(noticeId);
-    if (meta && meta.department_code !== departmentCode) {
+  if (normDept) {
+    const { data: existingRow } = await client
+      .from('notices')
+      .select('id, created_by, created_by_name')
+      .eq('id', noticeId)
+      .maybeSingle();
+
+    if (!existingRow) return { data: null, error: null };
+    const metaMap = await resolveNoticeMetaExtras([existingRow]);
+    const resolved = metaMap.get(existingRow.id);
+    const resolvedDept = normDeptCode(resolved?.department_code);
+
+    if (resolvedDept && resolvedDept !== normDept) {
+      return { data: null, error: null };
+    }
+    if (!resolvedDept && actorStaffId && existingRow.created_by !== actorStaffId) {
       return { data: null, error: null };
     }
   }
@@ -370,10 +549,18 @@ export async function deleteNoticeWithCompat({
     if (fallback.data) {
       const meta = fallbackNoticeMeta.get(noticeId);
       fallbackNoticeMeta.delete(noticeId);
+      if (!isUsingMockDatabase()) {
+        supabaseAdmin
+          .from('audit_logs')
+          .delete()
+          .eq('action', PORTAL_NOTICE_META_ACTION)
+          .eq('target_id', String(noticeId))
+          .catch(() => {});
+      }
       return {
         data: {
           id: fallback.data.id,
-          department_code: meta?.department_code || departmentCode || null,
+          department_code: meta?.department_code || normDept || null,
         },
         error: null,
       };
@@ -394,16 +581,16 @@ export async function deleteNoticeWithCompat({
       .maybeSingle();
 
     if (!existing) return { data: null, error: null };
-    const existingDept = existing.metadata?.department_code || null;
-    if (departmentCode && existingDept !== departmentCode) {
+    const existingDept = normDeptCode(existing.metadata?.department_code);
+    if (normDept && existingDept !== normDept) {
       return { data: null, error: null };
     }
     if (
-      departmentCode &&
+      normDept &&
       actorStaffId &&
       existing.actor_staff_id &&
       existing.actor_staff_id !== actorStaffId &&
-      existingDept !== departmentCode
+      existingDept !== normDept
     ) {
       return { data: null, error: null };
     }

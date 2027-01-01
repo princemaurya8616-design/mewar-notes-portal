@@ -5,22 +5,31 @@ import { resolvePortalActor } from '../middleware/auth.js';
 const clients = new Set();
 let wss = null;
 
+function normDept(val) {
+  const s = String(val || '').trim().toUpperCase();
+  return s || null;
+}
+
 function canClientReceiveNotice(actor, notice) {
   if (!actor || !notice) return false;
+  const noticeDept = normDept(notice.department_code);
+  const actorDept = normDept(actor.departmentCode);
   if (actor.userType === 'student') {
     if (notice.audience !== 'both') return false;
-    return !notice.department_code || notice.department_code === actor.departmentCode;
+    return !noticeDept || noticeDept === actorDept;
   }
   if (actor.role === 'chief_admin') return true;
-  if (!notice.department_code) return true;
-  return notice.department_code === actor.departmentCode;
+  if (!noticeDept) return true;
+  return noticeDept === actorDept;
 }
 
 function canClientReceiveMessage(actor, message) {
   if (!actor || !message) return false;
   if (actor.role === 'chief_admin') return true;
-  if (!message.department_code) return true;
-  return message.department_code === actor.departmentCode;
+  const msgDept = normDept(message.department_code);
+  const actorDept = normDept(actor.departmentCode);
+  if (!msgDept) return true;
+  return msgDept === actorDept;
 }
 
 export function attachRealtimeServer(httpServer) {
