@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -14,8 +15,10 @@ import {
   Image as ImageIcon,
   Info,
   Link2,
+  Loader2,
   Maximize2,
   Megaphone,
+  Minimize2,
   MoreVertical,
   Paperclip,
   RefreshCw,
@@ -27,8 +30,13 @@ import {
 } from 'lucide-react';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
+import {
+  downloadFileDirect,
+  getAttachmentExtension,
+} from '../utils/fileDownload.js';
 import { isImageFileLike, prepareFileForUpload } from '../utils/fileUpload.js';
 import NoticeBanner from './NoticeBanner.jsx';
+import UniversalFileViewer from './UniversalFileViewer.jsx';
 import UniversityCrest from './UniversityCrest.jsx';
 
 const URL_MATCH_REGEX =
@@ -73,26 +81,6 @@ function toSafeAttachmentHref(rawUrl) {
     return trimmed;
   }
   return normalizeHttpUrl(trimmed);
-}
-
-function getAttachmentExtension(name, url) {
-  const fromName = String(name || '').trim();
-  const dotName = fromName.lastIndexOf('.');
-  if (dotName >= 0 && dotName < fromName.length - 1) {
-    return fromName.slice(dotName + 1).toUpperCase().slice(0, 6);
-  }
-  if (url) {
-    try {
-      const pathname = new URL(url, window.location.origin).pathname;
-      const dotUrl = pathname.lastIndexOf('.');
-      if (dotUrl >= 0 && dotUrl < pathname.length - 1) {
-        return pathname.slice(dotUrl + 1).toUpperCase().slice(0, 6);
-      }
-    } catch {
-      return 'FILE';
-    }
-  }
-  return 'FILE';
 }
 
 function extractFirstUrlFromText(text) {
@@ -241,8 +229,9 @@ function formatBubbleTime(iso) {
   });
 }
 
-function ChatMediaImage({ remoteUrl, localPreviewUrl, alt, onPreviewClick }) {
+function ChatMediaImage({ remoteUrl, localPreviewUrl, alt, onPreviewClick, onDownloadError }) {
   const [displaySrc, setDisplaySrc] = useState(() => localPreviewUrl || remoteUrl);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     if (!remoteUrl || remoteUrl.startsWith('blob:')) {
@@ -272,34 +261,68 @@ function ChatMediaImage({ remoteUrl, localPreviewUrl, alt, onPreviewClick }) {
 
   const resolvedSrc = remoteUrl && !remoteUrl.startsWith('blob:') ? remoteUrl : displaySrc;
 
+  const openImageOverlay = () => {
+    onPreviewClick?.({
+      src: resolvedSrc,
+      name: alt || 'Shared photo',
+      kind: 'image',
+      ext: getAttachmentExtension(alt, resolvedSrc),
+    });
+  };
+
+  const handleDirectImageSave = async (e) => {
+    e.stopPropagation();
+    if (!resolvedSrc || downloading) return;
+    setDownloading(true);
+    try {
+      await downloadFileDirect(resolvedSrc, alt || 'shared-photo');
+    } catch (err) {
+      onDownloadError?.(err?.message || 'Unable to download image.');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
-    <button
-      type="button"
-      className="mu-wa-media-btn"
-      onClick={() =>
-        onPreviewClick?.({
-          src: resolvedSrc,
-          name: alt || 'Shared photo',
-          kind: 'image',
-          ext: getAttachmentExtension(alt, resolvedSrc),
-        })
-      }
-      aria-label={`View image ${alt || 'Shared photo'} full screen`}
-    >
-      <img
-        src={displaySrc || remoteUrl || localPreviewUrl}
-        alt={alt || 'Shared photo'}
-        className="mu-feed-media-img"
-        referrerPolicy="no-referrer"
-      />
-      <span className="mu-wa-media-caption">
+    <div className="mu-wa-media-box">
+      <button
+        type="button"
+        className="mu-wa-media-btn"
+        onClick={openImageOverlay}
+        aria-label={`View image ${alt || 'Shared photo'} full screen`}
+      >
+        <img
+          src={displaySrc || remoteUrl || localPreviewUrl}
+          alt={alt || 'Shared photo'}
+          className="mu-feed-media-img"
+          referrerPolicy="no-referrer"
+        />
+      </button>
+      <div className="mu-wa-media-caption">
         <span className="mu-wa-media-name">{alt || 'Photo Attachment'}</span>
-        <span className="mu-wa-media-zoom">
-          <Maximize2 size={12} />
-          View
-        </span>
-      </span>
-    </button>
+        <div className="mu-wa-media-actions">
+          <button
+            type="button"
+            className="mu-wa-media-action-btn"
+            onClick={openImageOverlay}
+            aria-label="Open photo full screen"
+          >
+            <Maximize2 size={12} />
+            <span>View</span>
+          </button>
+          <button
+            type="button"
+            className="mu-wa-media-action-btn is-download"
+            onClick={handleDirectImageSave}
+            disabled={downloading}
+            aria-label={`Download ${alt || 'photo'}`}
+          >
+            {downloading ? <Loader2 size={12} className="mu-spin" /> : <Download size={12} />}
+            <span>{downloading ? 'Saving' : 'Save'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -386,6 +409,9 @@ function NotificationChatBoardInner({
   const [justSentNotice, setJustSentNotice] = useState(false);
   const [actionError, setActionError] = useState('');
   const [viewerItem, setViewerItem] = useState(null);
+  const [viewerDownloading, setViewerDownloading] = useState(false);
+  const [isViewerNativeFs, setIsViewerNativeFs] = useState(false);
+  const [downloadingMsgId, setDownloadingMsgId] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState('');
   const [searchingSkeleton, setSearchingSkeleton] = useState(false);
@@ -409,6 +435,7 @@ function NotificationChatBoardInner({
   const searchInputRef = useRef(null);
   const streamRef = useRef(null);
   const bannerMenuRef = useRef(null);
+  const viewerShellRef = useRef(null);
   const attachmentsRef = useRef([]);
   attachmentsRef.current = selectedAttachments;
 
@@ -763,6 +790,97 @@ function NotificationChatBoardInner({
     });
   };
 
+  const handleDirectFileDownload = async (fileUrl, fileName, msgId) => {
+    if (!fileUrl || downloadingMsgId === msgId) return;
+    setActionError('');
+    setDownloadingMsgId(msgId);
+    try {
+      await downloadFileDirect(fileUrl, fileName || 'university-file');
+    } catch (err) {
+      setActionError(err?.message || 'Unable to download file right now.');
+    } finally {
+      setDownloadingMsgId(null);
+    }
+  };
+
+  const handleViewerDownload = async () => {
+    if (!viewerItem?.src || viewerDownloading) return;
+    setActionError('');
+    setViewerDownloading(true);
+    try {
+      await downloadFileDirect(viewerItem.src, viewerItem.name || 'attachment');
+    } catch (err) {
+      setActionError(err?.message || 'Unable to download file right now.');
+    } finally {
+      setViewerDownloading(false);
+    }
+  };
+
+  const closeViewerOverlay = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch?.(() => {});
+    }
+    setViewerItem(null);
+  };
+
+  const toggleViewerNativeFs = async () => {
+    try {
+      const fsEl =
+        document.fullscreenElement || document.webkitFullscreenElement || null;
+      if (fsEl) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          await document.webkitExitFullscreen();
+        }
+      } else if (viewerShellRef.current) {
+        if (viewerShellRef.current.requestFullscreen) {
+          await viewerShellRef.current.requestFullscreen();
+        } else if (viewerShellRef.current.webkitRequestFullscreen) {
+          await viewerShellRef.current.webkitRequestFullscreen();
+        }
+      }
+    } catch {
+      // Fallback CSS fullscreen already fills viewport edge-to-edge
+    }
+  };
+
+  useEffect(() => {
+    if (!viewerItem) {
+      setIsViewerNativeFs(false);
+      return undefined;
+    }
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onFsChange = () => {
+      const fsEl =
+        document.fullscreenElement || document.webkitFullscreenElement || null;
+      setIsViewerNativeFs(Boolean(fsEl));
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !document.fullscreenElement) {
+        setViewerItem(null);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch?.(() => {});
+      }
+    };
+  }, [viewerItem]);
+
   useEffect(() => {
     if (!isStaffChatMode && !isStudentFeedMode) return;
     const el = streamRef.current;
@@ -911,40 +1029,63 @@ function NotificationChatBoardInner({
                           localPreviewUrl={msg._localPreviewUrl}
                           alt={msg.attachment_name || 'Shared photo'}
                           onPreviewClick={openFileOverlay}
+                          onDownloadError={(errMsg) => setActionError(errMsg)}
                         />
                       </div>
                     )}
 
                     {safeAttachment && msg.attachment_kind !== 'image' && (
-                      <button
-                        type="button"
-                        className={`mu-wa-file-card ${isPdf ? 'is-pdf' : ''}`}
-                        onClick={() =>
-                          openFileOverlay({
-                            src: safeAttachment,
-                            name: msg.attachment_name || 'Attached Document',
-                            kind: 'file',
-                            ext: attExt,
-                          })
-                        }
-                      >
-                        <span className={`mu-wa-file-badge ${isPdf ? 'is-pdf' : ''}`}>
-                          <FileText size={17} />
-                          <span className="mu-wa-file-ext">{attExt}</span>
-                        </span>
-                        <span className="mu-wa-file-details">
-                          <strong>{msg.attachment_name || 'Attached Document'}</strong>
-                          <span>
-                            {isPdf
-                              ? 'PDF Document • Tap for full-page preview'
-                              : `${attExt} File • Tap to preview full screen`}
+                      <div className={`mu-wa-file-card ${isPdf ? 'is-pdf' : ''}`}>
+                        <button
+                          type="button"
+                          className="mu-wa-file-open-area"
+                          onClick={() =>
+                            openFileOverlay({
+                              src: safeAttachment,
+                              name: msg.attachment_name || 'Attached Document',
+                              kind: 'file',
+                              ext: attExt,
+                            })
+                          }
+                        >
+                          <span className={`mu-wa-file-badge ${isPdf ? 'is-pdf' : ''}`}>
+                            <FileText size={17} />
+                            <span className="mu-wa-file-ext">{attExt}</span>
                           </span>
-                        </span>
-                        <span className="mu-wa-file-view-pill">
-                          <Eye size={13} />
-                          <span>Open</span>
-                        </span>
-                      </button>
+                          <span className="mu-wa-file-details">
+                            <strong>{msg.attachment_name || 'Attached Document'}</strong>
+                            <span>
+                              {isPdf
+                                ? 'PDF • Tap to open inside app'
+                                : `${attExt} File • Tap to open inside app`}
+                            </span>
+                          </span>
+                          <span className="mu-wa-file-view-pill">
+                            <Eye size={13} />
+                            <span>Open</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mu-wa-file-dl-btn"
+                          onClick={() =>
+                            handleDirectFileDownload(
+                              safeAttachment,
+                              msg.attachment_name || 'Attached Document',
+                              msg.id || msg._clientKey
+                            )
+                          }
+                          disabled={downloadingMsgId === (msg.id || msg._clientKey)}
+                          title="Download directly"
+                          aria-label={`Download ${msg.attachment_name || 'file'}`}
+                        >
+                          {downloadingMsgId === (msg.id || msg._clientKey) ? (
+                            <Loader2 size={15} className="mu-spin" />
+                          ) : (
+                            <Download size={15} />
+                          )}
+                        </button>
+                      </div>
                     )}
 
                     {previewLink && (
@@ -1713,117 +1854,97 @@ function NotificationChatBoardInner({
         </div>
       )}
 
-      {/* Full-Page File / PDF / Image Viewer Overlay */}
-      {viewerItem && (
-        <div
-          className="mu-modal-backdrop mu-modal-backdrop-full mu-viewer-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Preview ${viewerItem.name}`}
-          onClick={() => setViewerItem(null)}
-        >
-          <div
-            className="mu-modal mu-modal-fullscreen mu-viewer-shell"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header className="mu-viewer-topbar">
-              <div className="mu-viewer-title-group">
-                <button
-                  type="button"
-                  className="mu-page-back-pill mu-viewer-back-btn"
-                  onClick={() => setViewerItem(null)}
-                  aria-label="Back to messages"
+      {/* Full-Page File / PDF / Image Viewer Overlay (Portal to body for zero-gap true fullscreen) */}
+      {viewerItem &&
+        (typeof document !== 'undefined'
+          ? createPortal(
+              <div
+                className="mu-modal-backdrop mu-modal-backdrop-full mu-viewer-backdrop"
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Preview ${viewerItem.name}`}
+              >
+                <div
+                  ref={viewerShellRef}
+                  className="mu-modal mu-modal-fullscreen mu-viewer-shell"
                 >
-                  <ArrowLeft size={16} strokeWidth={2.3} />
-                </button>
-                <div className="mu-viewer-title-meta">
-                  <span className="mu-viewer-ext-badge">{viewerItem.ext}</span>
-                  <h3 className="mu-viewer-title">{viewerItem.name}</h3>
-                </div>
-              </div>
+                  <header className="mu-viewer-topbar">
+                    <div className="mu-viewer-title-group">
+                      <button
+                        type="button"
+                        className="mu-page-back-pill mu-viewer-back-btn"
+                        onClick={closeViewerOverlay}
+                        aria-label="Back to messages"
+                      >
+                        <ArrowLeft size={16} strokeWidth={2.3} />
+                      </button>
+                      <div className="mu-viewer-title-meta">
+                        <span className="mu-viewer-ext-badge">{viewerItem.ext}</span>
+                        <h3 className="mu-viewer-title">{viewerItem.name}</h3>
+                      </div>
+                    </div>
 
-              <div className="mu-viewer-actions">
-                <a
-                  href={viewerItem.src}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  download={viewerItem.name || 'attachment'}
-                  className="mu-btn mu-btn-primary mu-btn-sm"
-                >
-                  <Download size={14} />
-                  <span>Download</span>
-                </a>
-                <button
-                  type="button"
-                  className="mu-btn mu-btn-secondary mu-btn-sm"
-                  onClick={() => setViewerItem(null)}
-                  aria-label="Close preview"
-                >
-                  <X size={15} />
-                  <span>Close</span>
-                </button>
-              </div>
-            </header>
+                    <div className="mu-viewer-actions">
+                      {typeof document !== 'undefined' &&
+                        Boolean(
+                          document.fullscreenEnabled ||
+                            document.webkitFullscreenEnabled
+                        ) && (
+                          <button
+                            type="button"
+                            className="mu-btn mu-btn-secondary mu-btn-sm"
+                            onClick={toggleViewerNativeFs}
+                            title={isViewerNativeFs ? 'Exit Full Screen' : 'Full Screen'}
+                            aria-label={isViewerNativeFs ? 'Exit Full Screen' : 'Full Screen'}
+                          >
+                            {isViewerNativeFs ? (
+                              <Minimize2 size={14} />
+                            ) : (
+                              <Maximize2 size={14} />
+                            )}
+                            <span>{isViewerNativeFs ? 'Exit Full' : 'Full Screen'}</span>
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        className="mu-btn mu-btn-primary mu-btn-sm"
+                        onClick={handleViewerDownload}
+                        disabled={viewerDownloading}
+                      >
+                        {viewerDownloading ? (
+                          <Loader2 size={14} className="mu-spin" />
+                        ) : (
+                          <Download size={14} />
+                        )}
+                        <span>{viewerDownloading ? 'Saving...' : 'Download'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mu-btn mu-btn-secondary mu-btn-sm"
+                        onClick={closeViewerOverlay}
+                        aria-label="Close preview"
+                      >
+                        <X size={15} />
+                        <span>Close</span>
+                      </button>
+                    </div>
+                  </header>
 
-            <div className="mu-viewer-body">
-              {viewerItem.kind === 'image' ? (
-                <div className="mu-viewer-image-stage">
-                  <img
-                    src={viewerItem.src}
-                    alt={viewerItem.name}
-                    className="mu-viewer-img"
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
-              ) : viewerItem.ext === 'PDF' ? (
-                <iframe
-                  title={viewerItem.name}
-                  src={`${viewerItem.src}#toolbar=1`}
-                  className="mu-viewer-frame"
-                />
-              ) : ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(
-                  viewerItem.ext
-                ) && /^https?:\/\//i.test(viewerItem.src) ? (
-                <iframe
-                  title={viewerItem.name}
-                  src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(
-                    viewerItem.src
-                  )}`}
-                  className="mu-viewer-frame"
-                />
-              ) : ['TXT', 'MD', 'CSV', 'JSON'].includes(viewerItem.ext) ? (
-                <iframe
-                  title={viewerItem.name}
-                  src={viewerItem.src}
-                  className="mu-viewer-frame"
-                />
-              ) : (
-                <div className="mu-viewer-fallback">
-                  <span className="mu-viewer-fallback-icon">
-                    <FileText size={32} />
-                  </span>
-                  <h4>{viewerItem.name}</h4>
-                  <p>
-                    {viewerItem.ext} document ready. Use Download or Open externally if your device requires an external app.
-                  </p>
-                  <div className="mu-viewer-fallback-actions">
-                    <a
-                      href={viewerItem.src}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      download={viewerItem.name || 'attachment'}
-                      className="mu-btn mu-btn-primary"
-                    >
-                      <Download size={16} />
-                      <span>Download / Open File</span>
-                    </a>
+                  <div className="mu-viewer-body">
+                    <UniversalFileViewer
+                      src={viewerItem.src}
+                      name={viewerItem.name}
+                      kind={viewerItem.kind}
+                      ext={viewerItem.ext}
+                      downloading={viewerDownloading}
+                      onDownload={handleViewerDownload}
+                    />
                   </div>
                 </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+              </div>,
+              document.body
+            )
+          : null)}
     </div>
   );
 }

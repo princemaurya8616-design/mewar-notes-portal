@@ -14,6 +14,10 @@ import {
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { apiRequest } from '../services/api.js';
 import {
+  downloadFileDirect,
+  getAttachmentExtension,
+} from '../utils/fileDownload.js';
+import {
   prepareFileForUpload,
   uploadFileToStorageDirect,
 } from '../utils/fileUpload.js';
@@ -38,14 +42,7 @@ const SYLLABUS_TERMS = [
 ];
 
 function getExtBadge(url) {
-  if (!url) return 'FILE';
-  try {
-    const pathname = new URL(url, window.location.origin).pathname;
-    const dot = pathname.lastIndexOf('.');
-    return dot >= 0 ? pathname.slice(dot + 1).toUpperCase().slice(0, 6) : 'FILE';
-  } catch {
-    return 'FILE';
-  }
+  return getAttachmentExtension('', url);
 }
 
 export default function SyllabusManagerCard({
@@ -560,16 +557,19 @@ export default function SyllabusManagerCard({
                       </button>
                     )}
                     {syl.resource_url && (
-                      <a
-                        href={syl.resource_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        download
+                      <button
+                        type="button"
                         className="mu-btn mu-btn-secondary mu-btn-sm"
+                        onClick={() =>
+                          downloadFileDirect(
+                            syl.resource_url,
+                            syl.title || 'syllabus'
+                          ).catch(() => {})
+                        }
                       >
                         <Download size={13} />
                         <span>Download</span>
-                      </a>
+                      </button>
                     )}
                   </div>
 

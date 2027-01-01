@@ -1,138 +1,181 @@
-import React, { useState } from 'react';
-import { Download, FileText, Maximize2, Minimize2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowLeft,
+  Download,
+  FileText,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  X,
+} from 'lucide-react';
+import {
+  downloadFileDirect,
+  getAttachmentExtension,
+} from '../utils/fileDownload.js';
 import FormattedNoteBody from './FormattedNoteBody.jsx';
-
-function getFileExtension(url) {
-  if (!url) return '';
-  try {
-    const pathname = new URL(url).pathname;
-    const dot = pathname.lastIndexOf('.');
-    return dot >= 0 ? pathname.slice(dot).toLowerCase() : '';
-  } catch {
-    return '';
-  }
-}
+import UniversalFileViewer from './UniversalFileViewer.jsx';
 
 export default function NoteViewerModal({ note, onClose }) {
   const [downloading, setDownloading] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const shellRef = useRef(null);
+
+  useEffect(() => {
+    if (!note) return undefined;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onFsChange = () => {
+      const fsEl =
+        document.fullscreenElement || document.webkitFullscreenElement || null;
+      setIsNativeFullscreen(Boolean(fsEl));
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !document.fullscreenElement) {
+        onClose?.();
+      }
+    };
+
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch?.(() => {});
+      }
+    };
+  }, [note, onClose]);
 
   if (!note) return null;
 
   const url = note.resource_url || '';
-  const ext = getFileExtension(url);
-  const isPdf = ext === '.pdf';
-  const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
-  const isOffice = ['.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx'].includes(
-    ext
-  );
+  const ext = url ? getAttachmentExtension(note.title, url) : 'NOTE';
+  const safeTitle = (note.title || 'mewar-note')
+    .replace(/[^a-zA-Z0-9 _.-]/g, '_')
+    .trim()
+    .slice(0, 70);
 
-  const viewerHeight = isFullscreen ? 'calc(100vh - 165px)' : '62vh';
+  const canNativeFullscreen =
+    typeof document !== 'undefined' &&
+    Boolean(
+      document.fullscreenEnabled ||
+        document.webkitFullscreenEnabled ||
+        shellRef.current?.requestFullscreen ||
+        shellRef.current?.webkitRequestFullscreen
+    );
+
+  const handleToggleNativeFullscreen = async () => {
+    try {
+      const fsEl =
+        document.fullscreenElement || document.webkitFullscreenElement || null;
+      if (fsEl) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          await document.webkitExitFullscreen();
+        }
+      } else if (shellRef.current) {
+        if (shellRef.current.requestFullscreen) {
+          await shellRef.current.requestFullscreen();
+        } else if (shellRef.current.webkitRequestFullscreen) {
+          await shellRef.current.webkitRequestFullscreen();
+        }
+      }
+    } catch {
+      // Edge-to-edge full screen CSS already covers 100vw x 100dvh
+    }
+  };
+
+  const handleClose = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch?.(() => {});
+    }
+    onClose?.();
+  };
 
   const handleDownload = async () => {
-    if (!url) return;
+    if (!url || downloading) return;
     setDownloading(true);
+    setDownloadError('');
     try {
-      const resp = await fetch(url);
-      const blob = await resp.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      const safeTitle = (note.title || 'mewar-note')
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 50);
-      a.download = `${safeTitle}${ext || ''}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(blobUrl);
-    } catch {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = '';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      await downloadFileDirect(url, safeTitle || 'mewar-note');
+    } catch (err) {
+      setDownloadError(err?.message || 'Unable to download file right now.');
     } finally {
       setDownloading(false);
     }
   };
 
-  return (
+  const modalNode = (
     <div
-      className={`mu-modal-backdrop ${
-        isFullscreen ? 'mu-modal-backdrop-full' : ''
-      }`}
+      className="mu-modal-backdrop mu-modal-backdrop-full mu-viewer-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="note-viewer-title"
     >
       <div
-        className={`mu-modal ${
-          isFullscreen ? 'mu-modal-fullscreen' : 'mu-modal-wide'
-        }`}
+        ref={shellRef}
+        className="mu-modal mu-modal-fullscreen mu-viewer-shell"
       >
-        <div className="mu-card-header">
-          <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-              <span className="mu-badge">{note.subject_name}</span>
-              {note.course_filter && (
-                <span className="mu-badge">{note.course_filter}</span>
-              )}
-              {note.semester && (
-                <span className="mu-badge">{note.semester}</span>
-              )}
-              {note.unit_label && (
-                <span className="mu-badge">{note.unit_label}</span>
-              )}
-            </div>
-            <h3
-              id="note-viewer-title"
-              className="mu-card-title"
-              style={{ marginTop: '0.4rem' }}
-            >
-              <FileText size={18} style={{ flexShrink: 0 }} />
-              <span>{note.title}</span>
-            </h3>
-            {note.uploaded_by_name && (
-              <div
-                style={{
-                  fontSize: '0.8rem',
-                  color: 'var(--text-muted)',
-                  marginTop: '0.18rem',
-                }}
-              >
-                Faculty: <strong>{note.uploaded_by_name}</strong>
-              </div>
-            )}
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              gap: '0.4rem',
-              flexWrap: 'wrap',
-              flexShrink: 0,
-            }}
-          >
+        <header className="mu-viewer-topbar">
+          <div className="mu-viewer-title-group">
             <button
               type="button"
-              className="mu-btn mu-btn-secondary mu-btn-sm"
-              onClick={() => setIsFullscreen((prev) => !prev)}
-              title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+              className="mu-page-back-pill mu-viewer-back-btn"
+              onClick={handleClose}
+              aria-label="Back"
             >
-              {isFullscreen ? (
-                <>
-                  <Minimize2 size={14} />
-                  Exit Full
-                </>
-              ) : (
-                <>
-                  <Maximize2 size={14} />
-                  Full Screen
-                </>
-              )}
+              <ArrowLeft size={16} strokeWidth={2.3} />
             </button>
+            <div className="mu-viewer-title-meta">
+              <span className="mu-viewer-ext-badge">{ext}</span>
+              <div className="mu-viewer-title-stack">
+                <h3 id="note-viewer-title" className="mu-viewer-title">
+                  {note.title}
+                </h3>
+                {(note.subject_name || note.semester || note.uploaded_by_name) && (
+                  <span className="mu-viewer-subtitle">
+                    {[
+                      note.subject_name,
+                      note.course_filter,
+                      note.semester,
+                      note.unit_label,
+                      note.uploaded_by_name,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="mu-viewer-actions">
+            {canNativeFullscreen && (
+              <button
+                type="button"
+                className="mu-btn mu-btn-secondary mu-btn-sm"
+                onClick={handleToggleNativeFullscreen}
+                title={isNativeFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+                aria-label={isNativeFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+              >
+                {isNativeFullscreen ? (
+                  <Minimize2 size={14} />
+                ) : (
+                  <Maximize2 size={14} />
+                )}
+                <span>{isNativeFullscreen ? 'Exit Full' : 'Full Screen'}</span>
+              </button>
+            )}
             {url && (
               <button
                 type="button"
@@ -140,107 +183,76 @@ export default function NoteViewerModal({ note, onClose }) {
                 onClick={handleDownload}
                 disabled={downloading}
               >
-                <Download size={14} />
-                {downloading ? 'Downloading...' : 'Download'}
+                {downloading ? (
+                  <Loader2 size={14} className="mu-spin" />
+                ) : (
+                  <Download size={14} />
+                )}
+                <span>{downloading ? 'Saving...' : 'Download'}</span>
               </button>
             )}
             <button
               type="button"
               className="mu-btn mu-btn-secondary mu-btn-sm"
-              onClick={onClose}
+              onClick={handleClose}
               aria-label="Close viewer"
             >
               <X size={15} />
-              Close
+              <span>Close</span>
             </button>
           </div>
-        </div>
+        </header>
 
-        {note.summary && (
-          <p
-            style={{
-              color: 'var(--text-muted)',
-              marginTop: 0,
-              fontSize: '0.9rem',
-            }}
-          >
-            {note.summary}
-          </p>
-        )}
-
-        {note.content_markdown && (
-          <div style={{ marginBottom: url ? '1rem' : 0 }}>
-            <FormattedNoteBody content={note.content_markdown} />
+        {downloadError && (
+          <div className="mu-alert mu-alert-error" style={{ margin: '0.5rem 0.75rem 0' }}>
+            <span>{downloadError}</span>
           </div>
         )}
 
-        {url && (
-          <div
-            style={{
-              border: '1px solid var(--border)',
-              borderRadius: '12px',
-              overflow: 'hidden',
-              background: '#ffffff',
-            }}
-          >
-            {isPdf && (
-              <iframe
-                title={note.title}
-                src={`${url}#toolbar=1`}
-                style={{
-                  width: '100%',
-                  height: viewerHeight,
-                  border: 'none',
-                  display: 'block',
-                }}
-              />
-            )}
-
-            {isImage && (
-              <div style={{ padding: '0.75rem', textAlign: 'center' }}>
-                <img
-                  src={url}
-                  alt={note.title}
-                  style={{
-                    maxWidth: '100%',
-                    maxHeight: viewerHeight,
-                    borderRadius: '8px',
-                    objectFit: 'contain',
-                  }}
-                />
-              </div>
-            )}
-
-            {isOffice && (
-              <iframe
-                title={note.title}
-                src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(
-                  url
-                )}`}
-                style={{
-                  width: '100%',
-                  height: viewerHeight,
-                  border: 'none',
-                  display: 'block',
-                }}
-              />
-            )}
-
-            {!isPdf && !isImage && !isOffice && (
-              <iframe
-                title={note.title}
+        <div className="mu-viewer-body">
+          {url ? (
+            <>
+              {note.content_markdown && (
+                <div className="mu-viewer-note-banner">
+                  <FormattedNoteBody content={note.content_markdown} />
+                </div>
+              )}
+              <UniversalFileViewer
                 src={url}
-                style={{
-                  width: '100%',
-                  height: viewerHeight,
-                  border: 'none',
-                  display: 'block',
-                }}
+                name={safeTitle}
+                kind="file"
+                ext={ext}
+                downloading={downloading}
+                onDownload={handleDownload}
               />
-            )}
-          </div>
-        )}
+            </>
+          ) : (
+            <div className="mu-viewer-doc-scroll">
+              <article className="mu-viewer-docx-paper">
+                <h2 style={{ marginTop: 0 }}>{note.title}</h2>
+                {note.summary && (
+                  <p style={{ color: 'var(--text-muted)' }}>{note.summary}</p>
+                )}
+                {note.content_markdown ? (
+                  <FormattedNoteBody content={note.content_markdown} />
+                ) : (
+                  <div className="mu-viewer-fallback">
+                    <span className="mu-viewer-fallback-icon">
+                      <FileText size={28} />
+                    </span>
+                    <p>No file attachment or written content available for this entry.</p>
+                  </div>
+                )}
+              </article>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 }

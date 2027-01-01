@@ -1,6 +1,9 @@
 import express from 'express';
 import multer from 'multer';
+import net from 'node:net';
 import path from 'node:path';
+import { env } from '../config/env.js';
+import { getMockStorageFile } from '../config/mockSupabase.js';
 import { supabaseAdmin } from '../config/supabase.js';
 import { resolvePortalActor } from '../middleware/auth.js';
 import {
@@ -26,6 +29,153 @@ import {
 } from '../utils/storageUpload.js';
 
 const router = express.Router();
+
+const PROXY_MAX_BYTES = 50 * 1024 * 1024;
+
+const EXT_TO_SAFE_MIME = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.csv': 'text/csv; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.zip': 'application/zip',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/mp4',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+};
+
+function sanitizeDownloadFilename(rawName, fallbackUrl = '') {
+  let candidate = String(rawName || '').trim();
+  if (!candidate && fallbackUrl) {
+    try {
+      const cleanPath = fallbackUrl.split('?')[0];
+      candidate = decodeURIComponent(cleanPath.slice(cleanPath.lastIndexOf('/') + 1));
+    } catch {
+      candidate = 'attachment';
+    }
+  }
+  const cleaned = candidate
+    .replace(/[\r\n\0"/\\<>:|?*]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+  return cleaned || 'attachment';
+}
+
+function isAllowedSupabaseStorageUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.startsWith('[') ||
+    net.isIP(host) !== 0
+  ) {
+    return null;
+  }
+
+  let configuredSupabaseHost = '';
+  if (env.supabaseUrl) {
+    try {
+      configuredSupabaseHost = new URL(env.supabaseUrl).hostname.toLowerCase();
+    } catch {
+      configuredSupabaseHost = '';
+    }
+  }
+
+  const isSupabaseHost =
+    (configuredSupabaseHost && host === configuredSupabaseHost) ||
+    host.endsWith('.supabase.co') ||
+    host.endsWith('.supabase.in');
+
+  if (!isSupabaseHost) {
+    return null;
+  }
+
+  if (!parsed.pathname.startsWith('/storage/v1/')) {
+    return null;
+  }
+
+  return parsed;
+}
+
+function resolveResponseMimeType(fileName, upstreamMime, isDownload) {
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  const normalizedUpstream = String(upstreamMime || '').split(';')[0].trim().toLowerCase();
+
+  // Never serve active HTML/SVG inline from proxy origin
+  if (
+    !isDownload &&
+    (normalizedUpstream === 'text/html' ||
+      normalizedUpstream === 'application/xhtml+xml' ||
+      normalizedUpstream === 'image/svg+xml' ||
+      ext === '.html' ||
+      ext === '.htm' ||
+      ext === '.svg')
+  ) {
+    return 'text/plain; charset=utf-8';
+  }
+
+  if (EXT_TO_SAFE_MIME[ext]) {
+    return EXT_TO_SAFE_MIME[ext];
+  }
+  if (normalizedUpstream && normalizedUpstream !== 'application/octet-stream') {
+    return upstreamMime;
+  }
+  return 'application/octet-stream';
+}
+
+function setProxyDispositionHeaders(res, { fileName, mimeType, isDownload }) {
+  const asciiName = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '_');
+  const encodedName = encodeURIComponent(fileName);
+  const disposition = isDownload ? 'attachment' : 'inline';
+
+  res.setHeader('Content-Type', mimeType);
+  res.setHeader(
+    'Content-Disposition',
+    `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.setHeader('Cache-Control', 'private, max-age=300');
+}
 
 const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
@@ -145,6 +295,134 @@ router.get('/', async (req, res) => {
   } catch (err) {
     console.error('Get messages error:', err?.message || err);
     return res.status(500).json({ error: 'Failed to load messages.' });
+  }
+});
+
+/**
+ * GET /api/messages/file-proxy
+ * Same-origin authenticated proxy for viewing and directly downloading attachments
+ * inside the app without cross-origin browser tab redirects.
+ */
+router.get('/file-proxy', async (req, res) => {
+  try {
+    const rawUrl = String(req.query?.url || '').trim();
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'File URL is required.' });
+    }
+
+    const isDownload =
+      req.query?.download === '1' || req.query?.download === 'true';
+    const fileName = sanitizeDownloadFilename(req.query?.name, rawUrl);
+
+    // 1. In-memory mock storage support
+    if (rawUrl.startsWith('/api/mock-storage/')) {
+      const encodedPart = rawUrl.slice('/api/mock-storage/'.length).split('?')[0];
+      let storagePath = '';
+      try {
+        storagePath = decodeURIComponent(encodedPart);
+      } catch {
+        return res.status(400).json({ error: 'Invalid storage key.' });
+      }
+      if (
+        !storagePath ||
+        storagePath.length > 512 ||
+        storagePath.includes('..') ||
+        storagePath.includes('\\') ||
+        storagePath.includes('\0')
+      ) {
+        return res.status(400).json({ error: 'Invalid storage path.' });
+      }
+      const file = getMockStorageFile(storagePath);
+      if (!file) {
+        return res.status(404).json({ error: 'File not found.' });
+      }
+      const mimeType = resolveResponseMimeType(fileName, file.contentType, isDownload);
+      setProxyDispositionHeaders(res, { fileName, mimeType, isDownload });
+      res.setHeader('Content-Length', String(file.buffer.length));
+      return res.send(file.buffer);
+    }
+
+    // 2. Strict Supabase Storage HTTPS allowlist (blocks SSRF)
+    let currentUrl = isAllowedSupabaseStorageUrl(rawUrl);
+    if (!currentUrl) {
+      return res.status(403).json({
+        error: 'Only verified university storage files can be proxied.',
+      });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const fetchHeaders = {};
+      if (req.headers.range) {
+        fetchHeaders.Range = String(req.headers.range);
+      }
+
+      let upstream = null;
+      for (let hop = 0; hop < 3; hop++) {
+        upstream = await fetch(currentUrl.toString(), {
+          method: 'GET',
+          headers: fetchHeaders,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get('location');
+          if (!location) break;
+          const nextUrl = isAllowedSupabaseStorageUrl(
+            new URL(location, currentUrl).toString()
+          );
+          if (!nextUrl) {
+            return res.status(403).json({ error: 'Blocked unsafe redirect target.' });
+          }
+          currentUrl = nextUrl;
+          continue;
+        }
+        break;
+      }
+
+      if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+        return res
+          .status(upstream?.status === 404 ? 404 : 502)
+          .json({ error: 'Unable to fetch file from university storage.' });
+      }
+
+      const contentLength = Number(upstream.headers.get('content-length') || 0);
+      if (contentLength > PROXY_MAX_BYTES) {
+        return res
+          .status(413)
+          .json({ error: 'File exceeds the 50 MB proxy limit.' });
+      }
+
+      const upstreamType = upstream.headers.get('content-type') || '';
+      const mimeType = resolveResponseMimeType(fileName, upstreamType, isDownload);
+      setProxyDispositionHeaders(res, { fileName, mimeType, isDownload });
+
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      const contentRange = upstream.headers.get('content-range');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      const arrayBuf = await upstream.arrayBuffer();
+      if (arrayBuf.byteLength > PROXY_MAX_BYTES) {
+        return res
+          .status(413)
+          .json({ error: 'File exceeds the 50 MB proxy limit.' });
+      }
+      const buffer = Buffer.from(arrayBuf);
+      res.setHeader('Content-Length', String(buffer.length));
+      return res.status(upstream.status === 206 ? 206 : 200).send(buffer);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      return res.status(504).json({ error: 'File download timed out.' });
+    }
+    console.error('File proxy error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to load attachment.' });
   }
 });
 

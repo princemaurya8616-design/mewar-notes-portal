@@ -29,6 +29,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
+import { downloadFileDirect } from '../utils/fileDownload.js';
 
 const DASH_CACHE_TTL_MS = 3 * 60 * 1000;
 
@@ -1674,16 +1675,19 @@ export default function StudentDashboard() {
                               <span>View</span>
                             </button>
                             {syl.resource_url && (
-                              <a
-                                href={syl.resource_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                download
+                              <button
+                                type="button"
                                 className="mu-btn mu-btn-secondary mu-btn-sm"
+                                onClick={() =>
+                                  downloadFileDirect(
+                                    syl.resource_url,
+                                    syl.title || 'syllabus'
+                                  ).catch(() => {})
+                                }
                               >
                                 <Download size={13} />
                                 <span>Download</span>
-                              </a>
+                              </button>
                             )}
                           </div>
                         </div>
