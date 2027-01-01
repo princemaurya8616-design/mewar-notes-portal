@@ -28,7 +28,9 @@ import {
 import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffAvatar from '../components/StaffAvatar.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
+import StaffProfilePhotoCard from '../components/StaffProfilePhotoCard.jsx';
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
@@ -725,24 +727,43 @@ export default function ChiefAdminDashboard() {
         {activeTab === 'profile' && (
           <>
             <section className="mu-hero-banner">
-              <div>
-                <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-                  University Chief Administration
-                </span>
-                <h2 className="font-serif">
-                  {overview?.profile?.displayName || 'Chief Admin'}
-                </h2>
-                <div className="mu-hero-meta">
-                  <span className="mu-hero-chip">
-                    <Shield size={14} />
-                    Role: Chief Admin
+              <div className="mu-hero-identity-row">
+                <div className={`mu-hero-avatar-badge ${overview?.profile?.avatarUrl ? 'has-avatar' : ''}`}>
+                  <StaffAvatar
+                    src={overview?.profile?.avatarUrl}
+                    name={overview?.profile?.displayName || 'Chief Admin'}
+                    showInitials
+                  />
+                </div>
+                <div>
+                  <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                    University Chief Administration
                   </span>
-                  <span className="mu-hero-chip">
-                    Login ID: {overview?.profile?.loginId}
-                  </span>
+                  <h2 className="font-serif">
+                    {overview?.profile?.displayName || 'Chief Admin'}
+                  </h2>
+                  <div className="mu-hero-meta">
+                    <span className="mu-hero-chip">
+                      <Shield size={14} />
+                      Role: Chief Admin
+                    </span>
+                    <span className="mu-hero-chip">
+                      Login ID: {overview?.profile?.loginId}
+                    </span>
+                  </div>
                 </div>
               </div>
             </section>
+
+            <StaffProfilePhotoCard
+              profile={overview?.profile}
+              roleLabel="Chief Admin"
+              onProfileUpdated={(updatedProfile) => {
+                setOverview((prev) =>
+                  prev ? { ...prev, profile: updatedProfile } : prev
+                );
+              }}
+            />
 
             <section className="mu-stats-grid">
               <div className="mu-stat-card">
@@ -997,9 +1018,14 @@ export default function ChiefAdminDashboard() {
                     {(overview?.staff || []).map((s) => (
                       <tr key={s.id}>
                         <td>
-                          <div className="mu-ca-staff-identity">
-                            <span className="mu-ca-staff-name">{s.displayName}</span>
-                            <span className="mu-ca-mono-id">{s.loginId}</span>
+                          <div className="mu-staff-card-identity-row">
+                            <span className={`mu-row-staff-avatar ${s.avatarUrl ? 'has-avatar' : ''}`}>
+                              <StaffAvatar src={s.avatarUrl} name={s.displayName} showInitials />
+                            </span>
+                            <div className="mu-ca-staff-identity">
+                              <span className="mu-ca-staff-name">{s.displayName}</span>
+                              <span className="mu-ca-mono-id">{s.loginId}</span>
+                            </div>
                           </div>
                         </td>
                         <td>
@@ -1070,9 +1096,14 @@ export default function ChiefAdminDashboard() {
                 {(overview?.staff || []).map((s) => (
                   <article key={s.id} className="mu-ca-staff-card">
                     <div className="mu-ca-staff-card-top">
-                      <div className="mu-ca-staff-identity">
-                        <span className="mu-ca-staff-name">{s.displayName}</span>
-                        <span className="mu-ca-mono-id">{s.loginId}</span>
+                      <div className="mu-staff-card-identity-row">
+                        <span className={`mu-row-staff-avatar ${s.avatarUrl ? 'has-avatar' : ''}`}>
+                          <StaffAvatar src={s.avatarUrl} name={s.displayName} showInitials />
+                        </span>
+                        <div className="mu-ca-staff-identity">
+                          <span className="mu-ca-staff-name">{s.displayName}</span>
+                          <span className="mu-ca-mono-id">{s.loginId}</span>
+                        </div>
                       </div>
                       <span
                         className={`mu-badge ${
@@ -1320,6 +1351,9 @@ export default function ChiefAdminDashboard() {
                 </form>
               </div>
 
+              {searchingStudents ? (
+                <DashboardSkeleton variant="table" />
+              ) : (
               <div className="mu-table-wrap">
                 <table className="mu-table">
                   <thead>
@@ -1374,6 +1408,7 @@ export default function ChiefAdminDashboard() {
                   </tbody>
                 </table>
               </div>
+              )}
             </section>
           </>
         )}

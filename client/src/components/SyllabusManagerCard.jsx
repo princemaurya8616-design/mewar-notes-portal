@@ -21,6 +21,7 @@ import {
   prepareFileForUpload,
   uploadFileToStorageDirect,
 } from '../utils/fileUpload.js';
+import StaffAvatar from './StaffAvatar.jsx';
 
 const SYLLABUS_TERMS = [
   { value: '1 SEM', label: 'Semester 1 (1st Year • Sem 1)' },
@@ -539,8 +540,22 @@ export default function SyllabusManagerCard({
                     </span>
                   </div>
                   <strong>{syl.title}</strong>
-                  <span>
-                    {syl.department_code} • {syl.uploaded_by_name}
+                  <span className="mu-syllabus-uploader-row">
+                    <span
+                      className={`mu-note-sub-avatar ${
+                        syl.uploaded_by_avatar_url ? 'has-avatar' : ''
+                      }`}
+                    >
+                      <StaffAvatar
+                        src={syl.uploaded_by_avatar_url}
+                        name={syl.uploaded_by_name || 'Faculty'}
+                        fallbackIcon={BookMarked}
+                        iconSize={12}
+                      />
+                    </span>
+                    <span>
+                      {syl.department_code} • {syl.uploaded_by_name}
+                    </span>
                   </span>
                 </div>
 

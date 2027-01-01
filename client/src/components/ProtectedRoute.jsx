@@ -1,7 +1,7 @@
 import React from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
-import MewarLoaderScreen from './MewarLoaderScreen.jsx';
+import DashboardSkeleton from './DashboardSkeleton.jsx';
 
 /**
  * Enforces route protection using server-authenticated session state.
@@ -16,9 +16,9 @@ export default function ProtectedRoute({
 
   if (loading) {
     return (
-      <MewarLoaderScreen
-        title="Aapka data search ho raha hai..."
-        subtitle="Mewar University session verify ho raha hai"
+      <DashboardSkeleton
+        variant={allowedType === 'staff' ? 'staff' : 'student'}
+        withShell
       />
     );
   }

@@ -142,6 +142,18 @@ export function broadcastMessageCreated(message) {
   }
 }
 
+export function broadcastMessageUpdated(message) {
+  const payload = JSON.stringify({ type: 'message_updated', message });
+  for (const client of clients) {
+    if (
+      client.readyState === WebSocket.OPEN &&
+      canClientReceiveMessage(client.actor, message)
+    ) {
+      client.send(payload);
+    }
+  }
+}
+
 export function broadcastMessageDeleted(id, departmentCode = null) {
   const payload = JSON.stringify({
     type: 'message_deleted',

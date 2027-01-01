@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -220,6 +221,16 @@ if (isUsingMockDatabase()) {
     const file = getMockStorageFile(storagePath);
     if (!file) {
       return res.status(404).json({ error: 'File not found' });
+    }
+    const etag = `"m-${crypto
+      .createHash('sha1')
+      .update(file.buffer)
+      .digest('hex')
+      .slice(0, 16)}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
     }
     res.setHeader('Content-Type', file.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');

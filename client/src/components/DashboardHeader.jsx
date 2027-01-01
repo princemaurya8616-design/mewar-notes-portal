@@ -3,6 +3,7 @@ import { Bell, LogOut, Search, User, UserCircle2, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import PWAInstallButton from './PWAInstallButton.jsx';
+import StaffAvatar from './StaffAvatar.jsx';
 import UniversityCrest from './UniversityCrest.jsx';
 
 const ROLE_LABELS = {
@@ -277,13 +278,20 @@ export default function DashboardHeader({
                   type="button"
                   className={`mu-dots-btn mu-profile-icon-btn mu-profile-trigger-btn ${
                     isProfileActive ? 'active' : ''
-                  }`}
+                  } ${user?.avatarUrl ? 'has-avatar' : ''}`}
                   aria-label="Open profile and navigation menu"
                   aria-expanded={menuOpen}
                   onClick={() => setMenuOpen((prev) => !prev)}
                   title={identityLabel || 'Profile & Menu'}
                 >
-                  <UserCircle2 size={21} />
+                  <span className={`mu-header-avatar-slot ${user?.avatarUrl ? 'has-avatar' : ''}`}>
+                    <StaffAvatar
+                      src={user?.avatarUrl}
+                      name={user?.displayName || ''}
+                      fallbackIcon={UserCircle2}
+                      iconSize={21}
+                    />
+                  </span>
                   {user?.displayName && (
                     <span className="mu-desktop-only mu-profile-trigger-name">
                       {user.displayName}
@@ -295,7 +303,14 @@ export default function DashboardHeader({
                   <div className="mu-floating-menu" role="menu">
                     {user && (
                       <div className="mu-floating-menu-user">
-                        <User size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                        <span className={`mu-menu-user-avatar ${user?.avatarUrl ? 'has-avatar' : ''}`}>
+                          <StaffAvatar
+                            src={user?.avatarUrl}
+                            name={userType === 'staff' ? user.displayName : user.fullName}
+                            fallbackIcon={User}
+                            iconSize={15}
+                          />
+                        </span>
                         <div>
                           <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
                             {userType === 'staff' ? user.displayName : user.fullName}

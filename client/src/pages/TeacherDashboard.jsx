@@ -24,7 +24,9 @@ import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffAvatar from '../components/StaffAvatar.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
+import StaffProfilePhotoCard from '../components/StaffProfilePhotoCard.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
@@ -84,10 +86,11 @@ export default function TeacherDashboard() {
   overviewRef.current = overview;
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
-  // Strictly 2 pages: 'home' (Notifications & Live Chat) and 'notes' (Notes & Subjects Manager)
+  // Tabs: 'home' (Syllabus & Subjects), 'my-notes' (All Teacher Notes), 'chat' (Live Chat), 'profile'
   const [activeTab, setActiveTab] = useState('home');
   const realtime = useRealtimeMessages();
   const [searchQuery, setSearchQuery] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('ALL');
   const [subjectsDrawerOpen, setSubjectsDrawerOpen] = useState(false);
 
   // Add Subject form state
@@ -172,7 +175,7 @@ export default function TeacherDashboard() {
   }, [loadOverview]);
 
   const jumpToSyllabusUpload = () => {
-    setActiveTab('notes');
+    setActiveTab('home');
     setTimeout(() => {
       document
         .getElementById('mu-syllabus-upload-box')
@@ -180,18 +183,35 @@ export default function TeacherDashboard() {
     }, 60);
   };
 
+  const uniqueNoteSubjects = useMemo(() => {
+    const set = new Set();
+    for (const n of overview?.notes || []) {
+      const name = String(n.subject_name || '').trim();
+      if (name) set.add(name);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [overview]);
+
   const filteredNotes = useMemo(() => {
     const notes = overview?.notes || [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return notes;
-    return notes.filter(
-      (n) =>
+    return notes.filter((n) => {
+      if (
+        subjectFilter !== 'ALL' &&
+        String(n.subject_name || '').trim().toLowerCase() !==
+          subjectFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         n.title.toLowerCase().includes(q) ||
         n.subject_name.toLowerCase().includes(q) ||
         (n.course_filter || '').toLowerCase().includes(q) ||
         (n.semester || '').toLowerCase().includes(q)
-    );
-  }, [overview, searchQuery]);
+      );
+    });
+  }, [overview, searchQuery, subjectFilter]);
 
   const handleAddSubject = async (e) => {
     e.preventDefault();
@@ -475,8 +495,8 @@ export default function TeacherDashboard() {
 
   const navItems = [
     { id: 'home', label: 'Home' },
+    { id: 'my-notes', label: `My Notes (${overview?.notes?.length || 0})` },
     { id: 'chat', label: 'Chat' },
-    { id: 'notes', label: `Notes Manager (${overview?.notes?.length || 0})` },
   ];
 
   const departments = overview?.departments || [];
@@ -487,16 +507,16 @@ export default function TeacherDashboard() {
   const dockItems = [
     { id: 'home', label: 'Home', icon: Home },
     {
+      id: 'my-notes',
+      label: 'My Notes',
+      icon: BookOpen,
+      badge: overview?.notes?.length || 0,
+    },
+    {
       id: 'chat',
       label: 'Chat',
       icon: MessageSquare,
       badge: unreadChatCount,
-    },
-    {
-      id: 'notes',
-      label: 'Notes',
-      icon: BookOpen,
-      badge: overview?.notes?.length || 0,
     },
     { id: 'profile', label: 'Profile', icon: UserCircle2 },
   ];
@@ -544,22 +564,6 @@ export default function TeacherDashboard() {
           </div>
         )}
 
-        {/* PAGE 1 (DEFAULT HOME): Received Official Notices */}
-        {activeTab === 'home' && (
-          <NotificationChatBoard
-            departmentCode={overview?.department?.code}
-            departmentName={overview?.department?.name}
-            fullScreen
-            hideBanner
-            mode="home"
-            realtimeState={realtime}
-            onOpenChatTab={() => {
-              realtime.markAllSeen?.();
-              setActiveTab('chat');
-            }}
-          />
-        )}
-
         {/* DEDICATED CHAT VIEW: Full-Screen WhatsApp Group Chat */}
         {activeTab === 'chat' && (
           <NotificationChatBoard
@@ -576,21 +580,30 @@ export default function TeacherDashboard() {
         {activeTab === 'profile' && (
           <>
             <section className="mu-hero-banner">
-              <div>
-                <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-                  Faculty Member
-                </span>
-                <h2 className="font-serif">
-                  {overview?.profile?.displayName || 'Teacher'}
-                </h2>
-                <div className="mu-hero-meta">
-                  <span className="mu-hero-chip">
-                    <Building2 size={14} />
-                    Primary Dept: {overview?.department?.code}
+              <div className="mu-hero-identity-row">
+                <div className={`mu-hero-avatar-badge ${overview?.profile?.avatarUrl ? 'has-avatar' : ''}`}>
+                  <StaffAvatar
+                    src={overview?.profile?.avatarUrl}
+                    name={overview?.profile?.displayName || 'Teacher'}
+                    showInitials
+                  />
+                </div>
+                <div>
+                  <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                    Faculty Member
                   </span>
-                  <span className="mu-hero-chip">
-                    Login ID: {overview?.profile?.loginId}
-                  </span>
+                  <h2 className="font-serif">
+                    {overview?.profile?.displayName || 'Teacher'}
+                  </h2>
+                  <div className="mu-hero-meta">
+                    <span className="mu-hero-chip">
+                      <Building2 size={14} />
+                      Primary Dept: {overview?.department?.code}
+                    </span>
+                    <span className="mu-hero-chip">
+                      Login ID: {overview?.profile?.loginId}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -605,6 +618,16 @@ export default function TeacherDashboard() {
                 </button>
               </div>
             </section>
+
+            <StaffProfilePhotoCard
+              profile={overview?.profile}
+              roleLabel="Faculty Member"
+              onProfileUpdated={(updatedProfile) => {
+                setOverview((prev) =>
+                  prev ? { ...prev, profile: updatedProfile } : prev
+                );
+              }}
+            />
 
             <section className="mu-stats-grid mu-stats-grid-3">
               <div className="mu-stat-card">
@@ -638,6 +661,14 @@ export default function TeacherDashboard() {
                 <button
                   type="button"
                   className="mu-btn mu-btn-primary"
+                  onClick={() => setActiveTab('my-notes')}
+                >
+                  <BookOpen size={15} />
+                  My Notes ({overview?.notes?.length || 0})
+                </button>
+                <button
+                  type="button"
+                  className="mu-btn mu-btn-secondary"
                   onClick={() => setActiveTab('chat')}
                 >
                   <Bell size={15} />
@@ -646,19 +677,46 @@ export default function TeacherDashboard() {
                 <button
                   type="button"
                   className="mu-btn mu-btn-secondary"
-                  onClick={() => setActiveTab('notes')}
+                  onClick={() => setActiveTab('home')}
                 >
-                  <BookOpen size={15} />
-                  Notes & Syllabus ({overview?.notes?.length || 0})
+                  <BookMarked size={15} />
+                  Syllabus &amp; Subjects
                 </button>
               </div>
             </section>
           </>
         )}
 
-        {/* PAGE 2: Unified Notes, Syllabus & Subjects Manager */}
-        {activeTab === 'notes' && (
+        {/* DEFAULT HOME PAGE: Teaching Overview, Syllabus & Registered Subjects */}
+        {activeTab === 'home' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <section className="mu-card">
+              <div className="mu-card-header">
+                <h3 className="mu-card-title">
+                  <BookMarked size={18} />
+                  Faculty Workspace ({overview?.department?.code || 'DEPT'})
+                </h3>
+                <div className="mu-roster-actions">
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-secondary mu-btn-sm"
+                    onClick={() => setSubjectsDrawerOpen((v) => !v)}
+                  >
+                    <Layers size={14} />
+                    My Subjects ({overview?.subjects?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    className="mu-btn mu-btn-secondary mu-btn-sm"
+                    onClick={() => setActiveTab('my-notes')}
+                  >
+                    <BookOpen size={14} />
+                    My Notes ({overview?.notes?.length || 0})
+                  </button>
+                </div>
+              </div>
+            </section>
+
             <SyllabusManagerCard
               syllabi={overview?.syllabi || []}
               departments={departments}
@@ -749,6 +807,18 @@ export default function TeacherDashboard() {
                   <div className="mu-subjects-chips-wrap">
                     {(overview?.subjects || []).map((s) => (
                       <div key={s.id} className="mu-subject-pill-chip">
+                        <span
+                          className={`mu-subject-chip-avatar ${
+                            overview?.profile?.avatarUrl ? 'has-avatar' : ''
+                          }`}
+                        >
+                          <StaffAvatar
+                            src={overview?.profile?.avatarUrl}
+                            name={overview?.profile?.displayName || 'Teacher'}
+                            fallbackIcon={BookOpen}
+                            iconSize={15}
+                          />
+                        </span>
                         <div>
                           <strong>{s.subject_name}</strong>
                           <span>
@@ -779,12 +849,17 @@ export default function TeacherDashboard() {
                 )}
               </section>
             )}
+          </div>
+        )}
 
+        {/* MY NOTES PAGE: Dedicated All Uploaded Notes with View, Edit, Filter & Publish */}
+        {activeTab === 'my-notes' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <section className="mu-card">
               <div className="mu-card-header">
                 <h3 className="mu-card-title">
                   <BookOpen size={18} />
-                  My Uploaded Notes ({filteredNotes.length})
+                  My Notes ({filteredNotes.length})
                 </h3>
                 <div className="mu-roster-actions">
                   <div className="mu-input-wrap mu-roster-search-wrap">
@@ -805,14 +880,22 @@ export default function TeacherDashboard() {
                       }}
                     />
                   </div>
-                  <button
-                    type="button"
-                    className="mu-btn mu-btn-secondary mu-btn-sm"
-                    onClick={() => setSubjectsDrawerOpen((v) => !v)}
-                  >
-                    <Layers size={14} />
-                    My Subjects ({overview?.subjects?.length || 0})
-                  </button>
+                  {uniqueNoteSubjects.length > 1 && (
+                    <select
+                      className="mu-select"
+                      style={{ width: 'auto', minWidth: '145px' }}
+                      value={subjectFilter}
+                      onChange={(e) => setSubjectFilter(e.target.value)}
+                      aria-label="Filter notes by subject"
+                    >
+                      <option value="ALL">All Subjects</option>
+                      {uniqueNoteSubjects.map((sub) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <button
                     type="button"
                     className="mu-btn mu-btn-primary mu-btn-sm"
@@ -827,8 +910,9 @@ export default function TeacherDashboard() {
               {filteredNotes.length === 0 ? (
                 <div className="mu-alert mu-alert-info">
                   <span>
-                    No notes uploaded yet. Click <strong>Upload Note</strong> to
-                    publish study material for your students.
+                    {searchQuery.trim() || subjectFilter !== 'ALL'
+                      ? 'No notes match your search or subject filter.'
+                      : 'No notes uploaded yet. Click Upload Note to publish study material for your students.'}
                   </span>
                 </div>
               ) : (
@@ -879,15 +963,28 @@ export default function TeacherDashboard() {
                         >
                           {n.title}
                         </h4>
-                        <div
-                          style={{
-                            fontSize: '0.79rem',
-                            fontWeight: 600,
-                            color: 'var(--magenta-600)',
-                            marginBottom: '0.35rem',
-                          }}
-                        >
-                          {n.subject_name} • {n.department_code}
+                        <div className="mu-note-card-subject-row">
+                          <span
+                            className={`mu-note-sub-avatar ${
+                              n.uploaded_by_avatar_url || overview?.profile?.avatarUrl
+                                ? 'has-avatar'
+                                : ''
+                            }`}
+                          >
+                            <StaffAvatar
+                              src={n.uploaded_by_avatar_url || overview?.profile?.avatarUrl}
+                              name={
+                                n.uploaded_by_name ||
+                                overview?.profile?.displayName ||
+                                'Faculty'
+                              }
+                              fallbackIcon={BookOpen}
+                              iconSize={13}
+                            />
+                          </span>
+                          <span>
+                            {n.subject_name} • {n.department_code}
+                          </span>
                         </div>
                         {n.summary && (
                           <p
@@ -947,18 +1044,6 @@ export default function TeacherDashboard() {
           </div>
         )}
       </main>
-
-      {activeTab === 'notes' && (
-        <button
-          type="button"
-          className="mu-fab-btn mu-fab-desktop-only"
-          onClick={() => setPublishModalOpen(true)}
-          aria-label="Upload Academic Note"
-        >
-          <FilePlus2 size={18} />
-          <span>Upload Note</span>
-        </button>
-      )}
 
       {/* Upload / Publish Note Modal */}
       {publishModalOpen && (

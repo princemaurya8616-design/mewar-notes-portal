@@ -235,6 +235,7 @@ export async function uploadBufferToStorage({
     .from(BUCKET_NAME)
     .upload(storagePath, buffer, {
       contentType: mime,
+      cacheControl: '31536000',
       upsert: true,
     });
 
@@ -247,6 +248,7 @@ export async function uploadBufferToStorage({
         .from(BUCKET_NAME)
         .upload(storagePath, buffer, {
           contentType: mime,
+          cacheControl: '31536000',
           upsert: true,
         });
     } else if (msg.includes('mime') || msg.includes('content-type')) {
@@ -262,6 +264,7 @@ export async function uploadBufferToStorage({
         .from(BUCKET_NAME)
         .upload(storagePath, buffer, {
           contentType: 'application/octet-stream',
+          cacheControl: '31536000',
           upsert: true,
         });
     }

@@ -7,7 +7,6 @@ import {
   FileSpreadsheet,
   FileText,
   Layers,
-  Loader2,
   Presentation,
   RotateCcw,
   ZoomIn,
@@ -21,6 +20,7 @@ import {
   getAttachmentExtension,
   isProxiedStorageUrl,
 } from '../utils/fileDownload.js';
+import DashboardSkeleton from './DashboardSkeleton.jsx';
 
 function resolveExternalEmbedUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
@@ -566,12 +566,7 @@ export default function UniversalFileViewer({
   };
 
   if (loading) {
-    return (
-      <div className="mu-viewer-loading">
-        <Loader2 size={28} className="mu-spin" />
-        <p>Opening {normalizedExt} file inside Mewar Notes...</p>
-      </div>
-    );
+    return <DashboardSkeleton variant="viewer" />;
   }
 
   if (externalEmbedUrl) {

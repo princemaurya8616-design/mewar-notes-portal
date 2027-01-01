@@ -10,7 +10,10 @@ import {
   parseNoteTerm,
   parseStudentCourseInfo,
 } from '../utils/courseParser.js';
-import { fetchNoticesWithCompat } from '../utils/schemaCompat.js';
+import {
+  fetchNoticesWithCompat,
+  fetchStaffAvatarsMapWithCompat,
+} from '../utils/schemaCompat.js';
 
 const router = express.Router();
 
@@ -47,7 +50,7 @@ router.get('/dashboard', async (req, res) => {
       supabaseAdmin
         .from('academic_notes')
         .select(
-          'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, content_markdown, resource_url, uploaded_by_name, created_at'
+          'id, title, subject_name, unit_label, course_filter, semester, department_code, summary, content_markdown, resource_url, uploaded_by, uploaded_by_name, created_at'
         )
         .eq('is_published', true)
         .in('department_code', deptCodes)
@@ -55,7 +58,7 @@ router.get('/dashboard', async (req, res) => {
         .order('created_at', { ascending: false }),
       supabaseAdmin
         .from('teacher_subjects')
-        .select('subject_name, teacher_name, course_name, target_year, department_code')
+        .select('teacher_id, subject_name, teacher_name, course_name, target_year, department_code')
         .in('department_code', deptCodes),
       fetchNoticesWithCompat({
         client: supabaseAdmin,
@@ -69,13 +72,42 @@ router.get('/dashboard', async (req, res) => {
       throw notesErr;
     }
 
+    const staffIds = [];
+    for (const row of rawNotes || []) {
+      if (row.uploaded_by) staffIds.push(row.uploaded_by);
+    }
+    for (const ts of registeredSubjects || []) {
+      if (ts.teacher_id) staffIds.push(ts.teacher_id);
+    }
+
+    const { byId: avatarById, byName: avatarByName } =
+      await fetchStaffAvatarsMapWithCompat({
+        staffIds,
+        departmentCodes: deptCodes,
+      });
+
+    const resolveStaffAvatar = (staffId, displayName) => {
+      if (staffId && avatarById.has(staffId) && avatarById.get(staffId)) {
+        return avatarById.get(staffId);
+      }
+      const cleanName = String(displayName || '').trim().toLowerCase();
+      if (cleanName && avatarByName.has(cleanName)) {
+        return avatarByName.get(cleanName) || null;
+      }
+      return null;
+    };
+
     const syllabusRows = [];
     const noteRows = [];
     for (const row of rawNotes || []) {
+      const enrichedRow = {
+        ...row,
+        uploaded_by_avatar_url: resolveStaffAvatar(row.uploaded_by, row.uploaded_by_name),
+      };
       if (row.unit_label === '__SYLLABUS__') {
-        syllabusRows.push(row);
+        syllabusRows.push(enrichedRow);
       } else {
-        noteRows.push(row);
+        noteRows.push(enrichedRow);
       }
     }
 
@@ -107,7 +139,7 @@ router.get('/dashboard', async (req, res) => {
         };
       });
 
-    // Build subject-wise map with Teacher names, target terms, & notes
+    // Build subject-wise map with Teacher names, teacher avatars, target terms, & notes
     const subjectMap = new Map();
 
     // Seed with matching teacher_subjects entries across the course duration
@@ -120,13 +152,23 @@ router.get('/dashboard', async (req, res) => {
       if (doesNoteMatchStudent(pseudoNote, courseInfo, student.department_code)) {
         const key = ts.subject_name.trim();
         if (!subjectMap.has(key)) {
-          subjectMap.set(key, { teachers: new Set(), targetTerms: new Set(), notes: [] });
+          subjectMap.set(key, {
+            teachers: new Set(),
+            teacherAvatarMap: new Map(),
+            targetTerms: new Set(),
+            notes: [],
+          });
         }
+        const entry = subjectMap.get(key);
         if (ts.teacher_name) {
-          subjectMap.get(key).teachers.add(ts.teacher_name);
+          entry.teachers.add(ts.teacher_name);
+          const avatarUrl = resolveStaffAvatar(ts.teacher_id, ts.teacher_name);
+          if (!entry.teacherAvatarMap.has(ts.teacher_name) || avatarUrl) {
+            entry.teacherAvatarMap.set(ts.teacher_name, avatarUrl || null);
+          }
         }
         if (ts.target_year) {
-          subjectMap.get(key).targetTerms.add(String(ts.target_year).trim().toUpperCase());
+          entry.targetTerms.add(String(ts.target_year).trim().toUpperCase());
         }
       }
     }
@@ -134,26 +176,47 @@ router.get('/dashboard', async (req, res) => {
     for (const note of matchedNotes) {
       const key = (note.subject_name || 'General').trim();
       if (!subjectMap.has(key)) {
-        subjectMap.set(key, { teachers: new Set(), targetTerms: new Set(), notes: [] });
+        subjectMap.set(key, {
+          teachers: new Set(),
+          teacherAvatarMap: new Map(),
+          targetTerms: new Set(),
+          notes: [],
+        });
       }
+      const entry = subjectMap.get(key);
       if (note.uploaded_by_name) {
-        subjectMap.get(key).teachers.add(note.uploaded_by_name);
+        entry.teachers.add(note.uploaded_by_name);
+        const avatarUrl =
+          note.uploaded_by_avatar_url ||
+          resolveStaffAvatar(note.uploaded_by, note.uploaded_by_name);
+        if (!entry.teacherAvatarMap.has(note.uploaded_by_name) || avatarUrl) {
+          entry.teacherAvatarMap.set(note.uploaded_by_name, avatarUrl || null);
+        }
       }
       if (note.semester) {
-        subjectMap.get(key).targetTerms.add(String(note.semester).trim().toUpperCase());
+        entry.targetTerms.add(String(note.semester).trim().toUpperCase());
       }
-      subjectMap.get(key).notes.push(note);
+      entry.notes.push(note);
     }
 
     const subjects = Array.from(subjectMap.entries())
       .filter(([, entry]) => entry.notes.length > 0 || entry.teachers.size > 0)
-      .map(([subjectName, entry]) => ({
-        subjectName,
-        teacherNames: Array.from(entry.teachers),
-        targetTerms: Array.from(entry.targetTerms),
-        noteCount: entry.notes.length,
-        notes: entry.notes,
-      }));
+      .map(([subjectName, entry]) => {
+        const teacherAvatars = Array.from(entry.teacherAvatarMap.entries()).map(
+          ([name, avatarUrl]) => ({ name, avatarUrl: avatarUrl || null })
+        );
+        const primaryAvatarUrl =
+          teacherAvatars.find((t) => Boolean(t.avatarUrl))?.avatarUrl || null;
+        return {
+          subjectName,
+          teacherNames: Array.from(entry.teachers),
+          teacherAvatars,
+          primaryAvatarUrl,
+          targetTerms: Array.from(entry.targetTerms),
+          noteCount: entry.notes.length,
+          notes: entry.notes,
+        };
+      });
 
     const resolvedDept = department || {
       code: student.department_code || 'GEN',

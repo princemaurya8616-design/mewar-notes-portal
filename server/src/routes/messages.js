@@ -1,5 +1,6 @@
 import express from 'express';
 import multer from 'multer';
+import crypto from 'node:crypto';
 import net from 'node:net';
 import path from 'node:path';
 import { env } from '../config/env.js';
@@ -10,6 +11,7 @@ import {
   broadcastMessageCreated,
   broadcastMessageDeleted,
   broadcastMessagesSeen,
+  broadcastMessageUpdated,
 } from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
 import {
@@ -20,8 +22,10 @@ import {
   deletePortalMessageWithCompat,
   fetchNoticesWithCompat,
   fetchPortalMessagesWithCompat,
+  fetchStaffAvatarsMapWithCompat,
   findPortalMessageByIdWithCompat,
   insertPortalMessageWithCompat,
+  updatePortalMessageWithCompat,
 } from '../utils/schemaCompat.js';
 import {
   createSignedUploadTarget,
@@ -162,7 +166,7 @@ function resolveResponseMimeType(fileName, upstreamMime, isDownload) {
   return 'application/octet-stream';
 }
 
-function setProxyDispositionHeaders(res, { fileName, mimeType, isDownload }) {
+function setProxyDispositionHeaders(res, { fileName, mimeType, isDownload, etag = null }) {
   const asciiName = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '_');
   const encodedName = encodeURIComponent(fileName);
   const disposition = isDownload ? 'attachment' : 'inline';
@@ -174,7 +178,15 @@ function setProxyDispositionHeaders(res, { fileName, mimeType, isDownload }) {
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-  res.setHeader('Cache-Control', 'private, max-age=300');
+  if (etag) {
+    res.setHeader('ETag', etag);
+  }
+  res.setHeader(
+    'Cache-Control',
+    isDownload
+      ? 'private, max-age=3600'
+      : 'private, max-age=86400, stale-while-revalidate=604800'
+  );
 }
 
 const uploadMiddleware = multer({
@@ -272,7 +284,21 @@ router.get('/', async (req, res) => {
     if (msgErr) throw msgErr;
     if (noticeErr) throw noticeErr;
 
-    const enrichedMessages = await attachSeenCountsToMessages(messages || []);
+    const enrichedWithSeen = await attachSeenCountsToMessages(messages || []);
+    const senderIds = enrichedWithSeen
+      .map((m) => m.sender_staff_id)
+      .filter(Boolean);
+    const { byId: avatarById, byName: avatarByName } =
+      await fetchStaffAvatarsMapWithCompat({ staffIds: senderIds });
+
+    const enrichedMessages = enrichedWithSeen.map((msg) => ({
+      ...msg,
+      sender_avatar_url:
+        (msg.sender_staff_id && avatarById.get(msg.sender_staff_id)) ||
+        (msg.sender_name &&
+          avatarByName.get(String(msg.sender_name).trim().toLowerCase())) ||
+        null,
+    }));
 
     const canPost =
       actor.userType === 'staff' &&
@@ -285,6 +311,7 @@ router.get('/', async (req, res) => {
         role: actor.role,
         displayName: actor.displayName,
         departmentCode: actor.departmentCode,
+        avatarUrl: actor.avatarUrl || null,
       },
       canPost,
       canSendNotice: actor.role === 'hod' || actor.role === 'chief_admin',
@@ -336,8 +363,16 @@ router.get('/file-proxy', async (req, res) => {
       if (!file) {
         return res.status(404).json({ error: 'File not found.' });
       }
+      const etag = `"p-${crypto
+        .createHash('sha1')
+        .update(file.buffer)
+        .digest('hex')
+        .slice(0, 16)}"`;
       const mimeType = resolveResponseMimeType(fileName, file.contentType, isDownload);
-      setProxyDispositionHeaders(res, { fileName, mimeType, isDownload });
+      setProxyDispositionHeaders(res, { fileName, mimeType, isDownload, etag });
+      if (!isDownload && req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
       res.setHeader('Content-Length', String(file.buffer.length));
       return res.send(file.buffer);
     }
@@ -348,6 +383,21 @@ router.get('/file-proxy', async (req, res) => {
       return res.status(403).json({
         error: 'Only verified university storage files can be proxied.',
       });
+    }
+
+    const weakEtag = `W/"sb-${crypto
+      .createHash('sha1')
+      .update(`${currentUrl.toString()}|${isDownload ? 'dl' : 'view'}`)
+      .digest('hex')
+      .slice(0, 16)}"`;
+    if (
+      !isDownload &&
+      !req.headers.range &&
+      req.headers['if-none-match'] === weakEtag
+    ) {
+      res.setHeader('ETag', weakEtag);
+      res.setHeader('Cache-Control', 'private, max-age=86400, stale-while-revalidate=604800');
+      return res.status(304).end();
     }
 
     const controller = new AbortController();
@@ -398,7 +448,12 @@ router.get('/file-proxy', async (req, res) => {
 
       const upstreamType = upstream.headers.get('content-type') || '';
       const mimeType = resolveResponseMimeType(fileName, upstreamType, isDownload);
-      setProxyDispositionHeaders(res, { fileName, mimeType, isDownload });
+      setProxyDispositionHeaders(res, {
+        fileName,
+        mimeType,
+        isDownload,
+        etag: weakEtag,
+      });
 
       const acceptRanges = upstream.headers.get('accept-ranges');
       const contentRange = upstream.headers.get('content-range');
@@ -639,7 +694,11 @@ router.post('/', optionalSingleFileUpload, async (req, res) => {
 
     if (error) throw error;
 
-    const createdWithSeen = { ...created, seen_count: 0 };
+    const createdWithSeen = {
+      ...created,
+      seen_count: 0,
+      sender_avatar_url: req.actor.avatarUrl || null,
+    };
     broadcastMessageCreated(createdWithSeen);
 
     await recordAuditLog({
@@ -665,6 +724,128 @@ router.post('/', optionalSingleFileUpload, async (req, res) => {
     return res
       .status(err.statusCode || 500)
       .json({ error: err.message || 'Failed to send message.' });
+  }
+});
+
+/**
+ * PATCH /api/messages/:id
+ * Staff-only (403 for students): allows message sender, department HOD, or Chief Admin
+ * to edit message text/captions and link URLs in place with live WebSocket sync.
+ */
+router.patch('/:id', async (req, res) => {
+  try {
+    if (
+      req.actor.userType !== 'staff' ||
+      !['chief_admin', 'hod', 'teacher'].includes(req.actor.role)
+    ) {
+      return res.status(403).json({
+        error: 'Only authorized Teachers, HODs, and Chief Admin can edit messages.',
+      });
+    }
+
+    const { data: existing, error: findErr } = await findPortalMessageByIdWithCompat(
+      req.params.id
+    );
+    if (findErr) throw findErr;
+    if (!existing) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+
+    const isOwner = existing.sender_staff_id === req.actor.id;
+    const isDeptHod =
+      req.actor.role === 'hod' &&
+      existing.department_code === req.actor.departmentCode;
+    const isChief = req.actor.role === 'chief_admin';
+
+    if (!isOwner && !isDeptHod && !isChief) {
+      return res
+        .status(403)
+        .json({ error: 'You cannot edit another faculty member’s message.' });
+    }
+
+    const hasBodyField = Object.prototype.hasOwnProperty.call(req.body || {}, 'body');
+    const nextBody = hasBodyField
+      ? String(req.body?.body ?? '').trim()
+      : String(existing.body || '').trim();
+
+    if (nextBody.length > 4000) {
+      return res.status(400).json({
+        error: 'Message text cannot exceed 4000 characters.',
+      });
+    }
+
+    let nextLinkUrl = existing.link_url ?? null;
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'linkUrl')) {
+      const rawLink = String(req.body?.linkUrl ?? '').trim();
+      if (!rawLink) {
+        nextLinkUrl = null;
+      } else {
+        const validated = validateHttpOrStorageUrl(rawLink);
+        if (!validated || !/^https?:\/\//i.test(validated)) {
+          return res.status(400).json({
+            error: 'Link URL must be a valid http:// or https:// web address.',
+          });
+        }
+        nextLinkUrl = validated;
+      }
+    }
+
+    if (!nextBody && !nextLinkUrl && !existing.attachment_url) {
+      return res.status(400).json({
+        error: 'Message cannot be empty without text, a link, or an attachment.',
+      });
+    }
+
+    const editedAt = new Date().toISOString();
+    const { data: updated, error: updErr } = await updatePortalMessageWithCompat({
+      id: existing.id,
+      body: nextBody || null,
+      link_url: nextLinkUrl,
+      edited_at: editedAt,
+      actorStaffId: req.actor.id,
+      actorRole: req.actor.role,
+    });
+    if (updErr) throw updErr;
+    if (!updated) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+
+    const [withSeen] = await attachSeenCountsToMessages([updated]);
+    const senderIds = updated.sender_staff_id ? [updated.sender_staff_id] : [];
+    const { byId: avatarById, byName: avatarByName } =
+      await fetchStaffAvatarsMapWithCompat({ staffIds: senderIds });
+
+    const enrichedUpdated = {
+      ...(withSeen || updated),
+      edited_at: updated.edited_at || editedAt,
+      sender_avatar_url:
+        (updated.sender_staff_id && avatarById.get(updated.sender_staff_id)) ||
+        (updated.sender_name &&
+          avatarByName.get(String(updated.sender_name).trim().toLowerCase())) ||
+        null,
+    };
+
+    broadcastMessageUpdated(enrichedUpdated);
+
+    await recordAuditLog({
+      actorStaffId: req.actor.id,
+      actorLoginId: req.actor.staff?.login_id,
+      actorRole: req.actor.role,
+      action: 'EDIT_PORTAL_MESSAGE',
+      targetType: 'portal_messages',
+      targetId: updated.id,
+      metadata: {
+        departmentCode: updated.department_code,
+        editedBySelf: isOwner,
+      },
+    });
+
+    return res.json({ message: enrichedUpdated });
+  } catch (err) {
+    console.error('Edit portal message error:', err?.message || err);
+    return res
+      .status(err.statusCode || 500)
+      .json({ error: err.message || 'Failed to update message.' });
   }
 });
 

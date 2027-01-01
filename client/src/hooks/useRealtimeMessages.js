@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { apiRequest } from '../services/api.js';
 import { subscribePortalRealtime } from '../services/realtimeSocket.js';
+import { cacheUploadedMediaBlob } from '../utils/fileDownload.js';
 import {
   isImageFileLike,
   prepareFileForUpload,
@@ -267,6 +268,19 @@ export function useRealtimeMessages() {
           });
           return;
         }
+        if (payload.type === 'message_updated' && payload.message) {
+          setMessages((prev) => {
+            const next = reconcileIncomingMessage(prev, payload.message);
+            writeChatCache({
+              actor: actorRef.current,
+              ...capsRef.current,
+              messages: next,
+              notices: noticesRef.current,
+            });
+            return next;
+          });
+          return;
+        }
         if (payload.type === 'message_deleted' && payload.id) {
           setMessages((prev) => {
             const next = prev.filter((m) => m.id !== payload.id);
@@ -339,6 +353,7 @@ export function useRealtimeMessages() {
         sender_staff_id: currentActor?.id || 'me',
         sender_name: currentActor?.displayName || 'Sending...',
         sender_role: currentActor?.role || 'teacher',
+        sender_avatar_url: currentActor?.avatarUrl || null,
         message_type: messageType,
         body: body.trim() || null,
         link_url: linkUrl.trim() || null,
@@ -371,6 +386,14 @@ export function useRealtimeMessages() {
                 },
                 onProgress,
               });
+
+              if (uploaded?.publicUrl && readyFile) {
+                cacheUploadedMediaBlob(
+                  uploaded.publicUrl,
+                  readyFile,
+                  uploaded.fileName || readyFile?.name || file?.name
+                );
+              }
 
               onProgress?.(99);
               return postMessageWithRetry({
@@ -425,6 +448,31 @@ export function useRealtimeMessages() {
     },
     []
   );
+
+  const editMessage = useCallback(async (id, { body, linkUrl } = {}) => {
+    const payload = {};
+    if (body !== undefined) payload.body = body;
+    if (linkUrl !== undefined) payload.linkUrl = linkUrl;
+
+    const res = await apiRequest(`/messages/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+
+    if (res?.message) {
+      setMessages((prev) => {
+        const next = reconcileIncomingMessage(prev, res.message);
+        writeChatCache({
+          actor: actorRef.current,
+          ...capsRef.current,
+          messages: next,
+          notices: noticesRef.current,
+        });
+        return next;
+      });
+    }
+    return res?.message;
+  }, []);
 
   const deleteMessage = useCallback(async (id) => {
     setMessages((prev) => {
@@ -578,6 +626,7 @@ export function useRealtimeMessages() {
     unreadCount,
     refresh,
     sendMessage,
+    editMessage,
     deleteMessage,
     mergeNotice,
     removeNotice,

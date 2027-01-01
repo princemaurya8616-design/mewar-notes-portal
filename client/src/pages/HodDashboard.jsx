@@ -31,7 +31,9 @@ import DashboardHeader from '../components/DashboardHeader.jsx';
 import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffAvatar from '../components/StaffAvatar.jsx';
 import StaffBottomNav from '../components/StaffBottomNav.jsx';
+import StaffProfilePhotoCard from '../components/StaffProfilePhotoCard.jsx';
 import SyllabusManagerCard from '../components/SyllabusManagerCard.jsx';
 import { useUploadManager } from '../context/UploadContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
@@ -710,17 +712,26 @@ export default function HodDashboard() {
         {activeTab === 'profile' && (
           <>
             <section className="mu-hero-banner">
-              <div>
-                <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
-                  Head of Department{isSelfTeacher ? ' • Teaching Faculty' : ''}
-                </span>
-                <h2 className="font-serif">{profile?.displayName || 'HOD'}</h2>
-                <div className="mu-hero-meta">
-                  <span className="mu-hero-chip">
-                    <Building2 size={14} />
-                    Department: {dept?.name} ({dept?.code})
+              <div className="mu-hero-identity-row">
+                <div className={`mu-hero-avatar-badge ${profile?.avatarUrl ? 'has-avatar' : ''}`}>
+                  <StaffAvatar
+                    src={profile?.avatarUrl}
+                    name={profile?.displayName || 'HOD'}
+                    showInitials
+                  />
+                </div>
+                <div>
+                  <span style={{ fontSize: '0.82rem', opacity: 0.9, fontWeight: 600 }}>
+                    Head of Department{isSelfTeacher ? ' • Teaching Faculty' : ''}
                   </span>
-                  <span className="mu-hero-chip">Login ID: {profile?.loginId}</span>
+                  <h2 className="font-serif">{profile?.displayName || 'HOD'}</h2>
+                  <div className="mu-hero-meta">
+                    <span className="mu-hero-chip">
+                      <Building2 size={14} />
+                      Department: {dept?.name} ({dept?.code})
+                    </span>
+                    <span className="mu-hero-chip">Login ID: {profile?.loginId}</span>
+                  </div>
                 </div>
               </div>
 
@@ -750,6 +761,16 @@ export default function HodDashboard() {
                 </button>
               </div>
             </section>
+
+            <StaffProfilePhotoCard
+              profile={profile}
+              roleLabel="Head of Department"
+              onProfileUpdated={(updatedProfile) => {
+                setOverview((prev) =>
+                  prev ? { ...prev, profile: updatedProfile } : prev
+                );
+              }}
+            />
 
             <section className="mu-stats-grid mu-stats-grid-3">
               <div className="mu-stat-card">
@@ -924,7 +945,14 @@ export default function HodDashboard() {
                     filteredTeachers.map((t) => (
                       <tr key={t.id}>
                         <td style={{ fontWeight: 700 }}>{t.loginId}</td>
-                        <td>{t.displayName}</td>
+                        <td>
+                          <div className="mu-inline-staff-cell">
+                            <span className={`mu-row-staff-avatar ${t.avatarUrl ? 'has-avatar' : ''}`}>
+                              <StaffAvatar src={t.avatarUrl} name={t.displayName} showInitials />
+                            </span>
+                            <span>{t.displayName}</span>
+                          </div>
+                        </td>
                         <td>
                           <span className="mu-badge">Teacher</span>
                         </td>
@@ -1019,11 +1047,16 @@ export default function HodDashboard() {
                 filteredTeachers.map((t) => (
                   <article key={t.id} className="mu-hod-faculty-card">
                     <div className="mu-hod-faculty-card-top">
-                      <div className="mu-ca-staff-identity">
-                        <span className="mu-ca-staff-name">
-                          {t.displayName}
+                      <div className="mu-staff-card-identity-row">
+                        <span className={`mu-row-staff-avatar ${t.avatarUrl ? 'has-avatar' : ''}`}>
+                          <StaffAvatar src={t.avatarUrl} name={t.displayName} showInitials />
                         </span>
-                        <span className="mu-ca-mono-id">{t.loginId}</span>
+                        <div className="mu-ca-staff-identity">
+                          <span className="mu-ca-staff-name">
+                            {t.displayName}
+                          </span>
+                          <span className="mu-ca-mono-id">{t.loginId}</span>
+                        </div>
                       </div>
                       <span
                         className={`mu-badge ${
@@ -1167,6 +1200,18 @@ export default function HodDashboard() {
                   <div className="mu-subjects-chips-wrap">
                     {(overview?.subjects || []).map((s) => (
                       <div key={s.id} className="mu-subject-pill-chip">
+                        <span
+                          className={`mu-subject-chip-avatar ${
+                            profile?.avatarUrl ? 'has-avatar' : ''
+                          }`}
+                        >
+                          <StaffAvatar
+                            src={profile?.avatarUrl}
+                            name={profile?.displayName || 'HOD'}
+                            fallbackIcon={BookOpen}
+                            iconSize={15}
+                          />
+                        </span>
                         <div>
                           <strong>{s.subject_name}</strong>
                           <span>
@@ -1299,15 +1344,22 @@ export default function HodDashboard() {
                           >
                             {n.title}
                           </h4>
-                          <div
-                            style={{
-                              fontSize: '0.79rem',
-                              fontWeight: 600,
-                              color: 'var(--magenta-600)',
-                              marginBottom: '0.35rem',
-                            }}
-                          >
-                            {n.subject_name} • {n.uploaded_by_name}
+                          <div className="mu-note-card-subject-row">
+                            <span
+                              className={`mu-note-sub-avatar ${
+                                n.uploaded_by_avatar_url ? 'has-avatar' : ''
+                              }`}
+                            >
+                              <StaffAvatar
+                                src={n.uploaded_by_avatar_url}
+                                name={n.uploaded_by_name || 'Faculty'}
+                                fallbackIcon={BookOpen}
+                                iconSize={13}
+                              />
+                            </span>
+                            <span>
+                              {n.subject_name} • {n.uploaded_by_name}
+                            </span>
                           </div>
                           {n.summary && (
                             <p
@@ -1371,19 +1423,6 @@ export default function HodDashboard() {
         >
           <Plus size={19} />
           <span>Add Teacher</span>
-        </button>
-      )}
-
-      {/* Floating Publish Note Button (Desktop Only — Inline button used on Mobile) */}
-      {activeTab === 'notes' && (
-        <button
-          type="button"
-          className="mu-fab-btn mu-fab-desktop-only"
-          onClick={() => setPublishModalOpen(true)}
-          aria-label="Publish Academic Note"
-        >
-          <FilePlus2 size={18} />
-          <span>Publish Note</span>
         </button>
       )}
 

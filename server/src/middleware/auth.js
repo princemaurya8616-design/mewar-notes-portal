@@ -28,6 +28,7 @@ export function sanitizeStaffProfile(profile) {
     displayName: profile.display_name,
     role: profile.role,
     isTeacher: Boolean(profile.is_teacher),
+    avatarUrl: profile.avatar_url || null,
     status: profile.status,
     departmentCode: profile.department_code,
     createdAt: profile.created_at,
@@ -202,6 +203,7 @@ export async function resolvePortalActor(req, res = null) {
       id: staffSession.profile.id,
       role: staffSession.profile.role,
       isTeacher: Boolean(staffSession.profile.is_teacher),
+      avatarUrl: staffSession.profile.avatar_url || null,
       displayName: staffSession.profile.display_name,
       departmentCode: staffSession.profile.department_code || null,
     };

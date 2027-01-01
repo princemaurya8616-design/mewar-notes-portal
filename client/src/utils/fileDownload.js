@@ -165,18 +165,160 @@ export function ensureFilenameWithExtension(name, url) {
   return safeBase;
 }
 
-export async function fetchFileBlob(rawUrl, fileName = '') {
+const MEDIA_CACHE_NAME = 'mu-portal-media-v1';
+const MEMORY_CACHE_MAX_ITEMS = 42;
+const MEMORY_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const PERSISTENT_CACHE_MAX_BYTES = 10 * 1024 * 1024;
+
+const memoryMediaCache = new Map();
+const inFlightBlobMap = new Map();
+let memoryCacheBytes = 0;
+
+function getCanonicalCacheKey(rawUrl, fileName = '') {
   const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) {
-    throw new Error('File link is missing.');
-  }
-
+  if (!trimmed) return '';
   if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
-    const resp = await fetch(trimmed);
-    if (!resp.ok) throw new Error('Unable to read local file.');
-    return await resp.blob();
+    return trimmed;
+  }
+  const proxyUrl = buildFileProxyUrl(trimmed, {
+    name: fileName,
+    download: false,
+    includeToken: false,
+  });
+  return proxyUrl || trimmed;
+}
+
+function getCacheStorageRequestUrl(cacheKey) {
+  if (!cacheKey) return null;
+  if (cacheKey.startsWith('http://') || cacheKey.startsWith('https://')) {
+    return cacheKey;
+  }
+  if (typeof window !== 'undefined' && cacheKey.startsWith('/')) {
+    return `${window.location.origin}${cacheKey}`;
+  }
+  return null;
+}
+
+function storeInMemoryMediaCache(cacheKey, blob) {
+  if (!cacheKey || !blob || blob.size <= 0 || blob.size > 24 * 1024 * 1024) {
+    return null;
+  }
+  const existing = memoryMediaCache.get(cacheKey);
+  if (existing) {
+    memoryMediaCache.delete(cacheKey);
+    memoryMediaCache.set(cacheKey, {
+      ...existing,
+      lastUsed: Date.now(),
+    });
+    return existing.objectUrl;
   }
 
+  let objectUrl = null;
+  try {
+    objectUrl = URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+
+  memoryMediaCache.set(cacheKey, {
+    blob,
+    objectUrl,
+    size: blob.size,
+    lastUsed: Date.now(),
+  });
+  memoryCacheBytes += blob.size;
+
+  while (
+    memoryMediaCache.size > MEMORY_CACHE_MAX_ITEMS ||
+    memoryCacheBytes > MEMORY_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = memoryMediaCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = memoryMediaCache.get(oldestKey);
+    memoryMediaCache.delete(oldestKey);
+    if (evicted) {
+      memoryCacheBytes = Math.max(0, memoryCacheBytes - (evicted.size || 0));
+      if (evicted.objectUrl) {
+        const staleUrl = evicted.objectUrl;
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(staleUrl);
+          } catch {
+            // Ignore cleanup errors
+          }
+        }, 15000);
+      }
+    }
+  }
+
+  return objectUrl;
+}
+
+async function readPersistentMediaCache(cacheKey) {
+  if (typeof caches === 'undefined') return null;
+  const reqUrl = getCacheStorageRequestUrl(cacheKey);
+  if (!reqUrl) return null;
+  try {
+    const cache = await caches.open(MEDIA_CACHE_NAME);
+    const match = await cache.match(reqUrl);
+    if (!match) return null;
+    const blob = await match.blob();
+    return blob && blob.size > 0 ? blob : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePersistentMediaCache(cacheKey, blob) {
+  if (
+    typeof caches === 'undefined' ||
+    !blob ||
+    blob.size <= 0 ||
+    blob.size > PERSISTENT_CACHE_MAX_BYTES
+  ) {
+    return;
+  }
+  const reqUrl = getCacheStorageRequestUrl(cacheKey);
+  if (!reqUrl) return;
+  try {
+    const cache = await caches.open(MEDIA_CACHE_NAME);
+    const response = new Response(blob, {
+      status: 200,
+      headers: {
+        'Content-Type': blob.type || 'application/octet-stream',
+        'X-MU-Cached-At': String(Date.now()),
+      },
+    });
+    await cache.put(reqUrl, response);
+  } catch {
+    // Quota or private-browsing CacheStorage error; non-fatal
+  }
+}
+
+export function resolveFastMediaUrl(rawUrl, fileName = '') {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
+    return trimmed;
+  }
+  const cacheKey = getCanonicalCacheKey(trimmed, fileName);
+  const hit = memoryMediaCache.get(cacheKey);
+  if (hit?.objectUrl) {
+    hit.lastUsed = Date.now();
+    return hit.objectUrl;
+  }
+  return '';
+}
+
+export function cacheUploadedMediaBlob(rawUrl, blobOrFile, fileName = '') {
+  const cacheKey = getCanonicalCacheKey(rawUrl, fileName || blobOrFile?.name || '');
+  if (!cacheKey || !blobOrFile) return '';
+  const objectUrl = storeInMemoryMediaCache(cacheKey, blobOrFile);
+  writePersistentMediaCache(cacheKey, blobOrFile).catch(() => {});
+  return objectUrl || '';
+}
+
+async function fetchNetworkBlob(trimmed, fileName = '') {
   const token = getStoredSessionToken();
   const proxyUrl = buildFileProxyUrl(trimmed, {
     name: fileName,
@@ -231,6 +373,140 @@ export async function fetchFileBlob(rawUrl, fileName = '') {
     throw new Error(`Unable to load file (${directResp.status}).`);
   }
   return await directResp.blob();
+}
+
+export async function fetchFileBlob(rawUrl, fileName = '') {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    throw new Error('File link is missing.');
+  }
+
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
+    const resp = await fetch(trimmed);
+    if (!resp.ok) throw new Error('Unable to read local file.');
+    return await resp.blob();
+  }
+
+  const cacheKey = getCanonicalCacheKey(trimmed, fileName);
+  const memHit = memoryMediaCache.get(cacheKey);
+  if (memHit?.blob) {
+    memHit.lastUsed = Date.now();
+    return memHit.blob;
+  }
+
+  if (inFlightBlobMap.has(cacheKey)) {
+    return inFlightBlobMap.get(cacheKey);
+  }
+
+  const loadPromise = (async () => {
+    const persisted = await readPersistentMediaCache(cacheKey);
+    if (persisted) {
+      storeInMemoryMediaCache(cacheKey, persisted);
+      return persisted;
+    }
+    const blob = await fetchNetworkBlob(trimmed, fileName);
+    storeInMemoryMediaCache(cacheKey, blob);
+    writePersistentMediaCache(cacheKey, blob).catch(() => {});
+    return blob;
+  })();
+
+  inFlightBlobMap.set(cacheKey, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    inFlightBlobMap.delete(cacheKey);
+  }
+}
+
+export async function getOrLoadMediaObjectUrl(rawUrl, fileName = '') {
+  const fast = resolveFastMediaUrl(rawUrl, fileName);
+  if (fast) return fast;
+
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  const cacheKey = getCanonicalCacheKey(trimmed, fileName);
+  const blob = await fetchFileBlob(trimmed, fileName);
+  const hit = memoryMediaCache.get(cacheKey);
+  if (hit?.objectUrl) return hit.objectUrl;
+  return storeInMemoryMediaCache(cacheKey, blob) || '';
+}
+
+const queuedPrefetchKeys = new Set();
+
+export function prefetchMediaUrls(
+  items = [],
+  { maxConcurrent = 2, maxItems = 12, immediate = false } = {}
+) {
+  if (typeof window === 'undefined' || !Array.isArray(items) || items.length === 0) {
+    return () => {};
+  }
+
+  const targets = [];
+  for (const item of items) {
+    const url = typeof item === 'string' ? item : item?.url;
+    const name = typeof item === 'string' ? '' : item?.name || '';
+    const trimmed = String(url || '').trim();
+    if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
+      continue;
+    }
+    const key = getCanonicalCacheKey(trimmed, name);
+    if (!key || memoryMediaCache.has(key) || queuedPrefetchKeys.has(key)) {
+      continue;
+    }
+    queuedPrefetchKeys.add(key);
+    targets.push({ url: trimmed, name, key });
+    if (targets.length >= maxItems) break;
+  }
+
+  if (targets.length === 0) return () => {};
+
+  let cancelled = false;
+  let idleId = null;
+
+  const runQueue = async () => {
+    let idx = 0;
+    const workers = Array.from(
+      { length: Math.min(maxConcurrent, targets.length) },
+      async () => {
+        while (!cancelled && idx < targets.length) {
+          const item = targets[idx++];
+          try {
+            await fetchFileBlob(item.url, item.name);
+          } catch {
+            queuedPrefetchKeys.delete(item.key);
+          }
+        }
+      }
+    );
+    await Promise.all(workers);
+  };
+
+  if (immediate) {
+    runQueue().catch(() => {});
+  } else if (typeof window.requestIdleCallback === 'function') {
+    idleId = window.requestIdleCallback(() => {
+      if (!cancelled) runQueue().catch(() => {});
+    }, { timeout: 1200 });
+  } else {
+    idleId = window.setTimeout(() => {
+      if (!cancelled) runQueue().catch(() => {});
+    }, 180);
+  }
+
+  return () => {
+    cancelled = true;
+    if (idleId !== null) {
+      if (typeof window.cancelIdleCallback === 'function' && !immediate) {
+        try {
+          window.cancelIdleCallback(idleId);
+        } catch {
+          clearTimeout(idleId);
+        }
+      } else {
+        clearTimeout(idleId);
+      }
+    }
+  };
 }
 
 function triggerAnchorDownload(href, fileName) {

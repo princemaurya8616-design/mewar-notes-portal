@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Navigate, useNavigate } from 'react-router-dom';
+import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import MewarLoaderScreen from '../components/MewarLoaderScreen.jsx';
 import PWAInstallButton from '../components/PWAInstallButton.jsx';
 import UniversityCrest from '../components/UniversityCrest.jsx';
@@ -167,9 +168,9 @@ export default function CampusLoginPage({ defaultMode = 'student' }) {
 
   if (loading && hasSavedToken) {
     return (
-      <MewarLoaderScreen
-        title="Aapka home page khul raha hai..."
-        subtitle="Mewar University saved session verify ho raha hai"
+      <DashboardSkeleton
+        variant={isStudent ? 'student' : 'staff'}
+        withShell
       />
     );
   }

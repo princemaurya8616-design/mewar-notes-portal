@@ -11,6 +11,7 @@ import {
   applySelfTeacherFallback,
   deleteNoticeWithCompat,
   fetchNoticesWithCompat,
+  fetchStaffAvatarsMapWithCompat,
   fetchStaffListWithCompat,
   insertNoticeWithCompat,
   isSchemaMismatchError,
@@ -88,8 +89,22 @@ router.get('/overview', async (req, res) => {
     if (notesErr) throw notesErr;
 
     const allRows = notes || [];
-    const studyNotes = allRows.filter((n) => n.unit_label !== '__SYLLABUS__');
-    const deptSyllabi = allRows.filter((n) => n.unit_label === '__SYLLABUS__');
+    const { byId: avatarById, byName: avatarByName } =
+      await fetchStaffAvatarsMapWithCompat({
+        staffIds: allRows.map((r) => r.uploaded_by).filter(Boolean),
+      });
+    const resolveAvatar = (row) =>
+      (row.uploaded_by && avatarById.get(row.uploaded_by)) ||
+      (row.uploaded_by_name &&
+        avatarByName.get(String(row.uploaded_by_name).trim().toLowerCase())) ||
+      null;
+
+    const enrichedRows = allRows.map((row) => ({
+      ...row,
+      uploaded_by_avatar_url: resolveAvatar(row),
+    }));
+    const studyNotes = enrichedRows.filter((n) => n.unit_label !== '__SYLLABUS__');
+    const deptSyllabi = enrichedRows.filter((n) => n.unit_label === '__SYLLABUS__');
 
     const profileObj = sanitizeStaffProfile(req.staff);
     const teacherList = (teachers || []).map(sanitizeStaffProfile);
@@ -138,9 +153,17 @@ router.patch('/self-teacher', async (req, res) => {
     if (error && isSchemaMismatchError(error)) {
       setSelfTeacherFallback(req.staff.id, isTeacher);
       if (req.staff.auth_user_id && supabaseAdmin?.auth?.admin?.updateUserById) {
+        let existingMeta = {};
+        if (supabaseAdmin.auth.admin.getUserById) {
+          const cur = await supabaseAdmin.auth.admin
+            .getUserById(req.staff.auth_user_id)
+            .catch(() => null);
+          existingMeta = cur?.data?.user?.user_metadata || {};
+        }
         await supabaseAdmin.auth.admin
           .updateUserById(req.staff.auth_user_id, {
             user_metadata: {
+              ...existingMeta,
               login_id: req.staff.login_id,
               display_name: req.staff.display_name,
               role: req.staff.role,
@@ -155,6 +178,11 @@ router.patch('/self-teacher', async (req, res) => {
         is_teacher: isTeacher,
       });
       error = null;
+    } else if (!error && updated) {
+      updated = {
+        ...updated,
+        avatar_url: updated.avatar_url ?? req.staff.avatar_url ?? null,
+      };
     }
 
     if (error) throw error;

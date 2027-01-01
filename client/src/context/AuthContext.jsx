@@ -283,6 +283,21 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const updateUserProfile = useCallback((partialUser = {}) => {
+    setAuthState((prev) => {
+      if (!prev?.authenticated || !prev?.user) return prev;
+      const next = {
+        ...prev,
+        user: {
+          ...prev.user,
+          ...partialUser,
+        },
+      };
+      writeCachedAuth(next);
+      return next;
+    });
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -292,6 +307,7 @@ export function AuthProvider({ children }) {
         loginStudent,
         loginStaff,
         logout,
+        updateUserProfile,
       }}
     >
       {children}

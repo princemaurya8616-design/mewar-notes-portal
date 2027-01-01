@@ -5,7 +5,10 @@ import { supabaseAdmin } from '../config/supabase.js';
 import { requireStaffAuth, sanitizeStaffProfile } from '../middleware/auth.js';
 import { broadcastDepartmentEvent } from '../realtime/messageHub.js';
 import { recordAuditLog } from '../utils/audit.js';
-import { fetchNoticesWithCompat } from '../utils/schemaCompat.js';
+import {
+  fetchNoticesWithCompat,
+  fetchStaffAvatarsMapWithCompat,
+} from '../utils/schemaCompat.js';
 import {
   createSignedUploadTarget,
   uploadBufferToStorage,
@@ -140,16 +143,39 @@ router.get('/overview', async (req, res) => {
     if (ownNotesErr) throw ownNotesErr;
     if (sylErr) throw sylErr;
 
-    const ownNotes = (ownRawNotes || []).filter(
+    const rawOwnNotes = (ownRawNotes || []).filter(
       (n) => n.unit_label !== '__SYLLABUS__'
     );
+    const rawSyllabi = syllabi || [];
+    const avatarStaffIds = [
+      ...rawOwnNotes.map((n) => n.uploaded_by),
+      ...rawSyllabi.map((s) => s.uploaded_by),
+    ].filter(Boolean);
+    const { byId: avatarById, byName: avatarByName } =
+      await fetchStaffAvatarsMapWithCompat({ staffIds: avatarStaffIds });
+    const profileObj = sanitizeStaffProfile(req.staff);
+    const resolveAvatar = (row) =>
+      (row.uploaded_by && avatarById.get(row.uploaded_by)) ||
+      (row.uploaded_by === req.staff.id ? profileObj.avatarUrl || null : null) ||
+      (row.uploaded_by_name &&
+        avatarByName.get(String(row.uploaded_by_name).trim().toLowerCase())) ||
+      null;
+
+    const ownNotes = rawOwnNotes.map((n) => ({
+      ...n,
+      uploaded_by_avatar_url: resolveAvatar(n),
+    }));
+    const enrichedSyllabi = rawSyllabi.map((s) => ({
+      ...s,
+      uploaded_by_avatar_url: resolveAvatar(s),
+    }));
 
     const primaryDepartmentObj = (departments || []).find(
       (d) => d.code === primaryDept
     ) || { code: primaryDept, name: primaryDept };
 
     return res.json({
-      profile: sanitizeStaffProfile(req.staff),
+      profile: profileObj,
       department: primaryDepartmentObj,
       departments: departments || [],
       courseOptions: COURSE_OPTIONS,
@@ -159,10 +185,10 @@ router.get('/overview', async (req, res) => {
         publishedNotes: ownNotes.filter((n) => n.is_published).length,
         totalNotes: ownNotes.length,
         totalSubjects: (mySubjects || []).length,
-        totalSyllabi: (syllabi || []).length,
+        totalSyllabi: enrichedSyllabi.length,
       },
       notes: ownNotes,
-      syllabi: syllabi || [],
+      syllabi: enrichedSyllabi,
       notices: notices || [],
     });
   } catch (err) {

@@ -325,7 +325,7 @@ function putToSignedTargetOnce(target, file, { onProgress, timeoutMs = 300000 } 
     } else {
       // Exact multipart format expected by Supabase Storage object/upload/sign endpoint
       const body = new FormData();
-      body.append('cacheControl', '3600');
+      body.append('cacheControl', '31536000');
       body.append('', file, file?.name || target?.fileName || 'attachment');
       xhr.send(body);
     }

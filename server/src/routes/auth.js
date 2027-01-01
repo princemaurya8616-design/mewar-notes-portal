@@ -1,10 +1,13 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import path from 'node:path';
 import { env } from '../config/env.js';
-import { supabaseAdmin, supabaseAnon } from '../config/supabase.js';
+import { isUsingMockDatabase, supabaseAdmin, supabaseAnon } from '../config/supabase.js';
 import {
   getStaffRedirectPath,
+  requireStaffAuth,
   resolveStaffSession,
   resolveStudentSession,
   sanitizeStaffProfile,
@@ -18,9 +21,14 @@ import {
   setStudentSessionCookie,
 } from '../utils/cookies.js';
 import {
-  applySelfTeacherFallback,
+  applyStaffProfileFallbacks,
   fetchStaffProfileWithCompat,
+  updateStaffAvatarWithCompat,
 } from '../utils/schemaCompat.js';
+import {
+  createSignedUploadTarget,
+  uploadBufferToStorage,
+} from '../utils/storageUpload.js';
 
 const router = express.Router();
 
@@ -188,7 +196,7 @@ router.post('/staff-login', loginLimiter, async (req, res) => {
     });
 
     return res.json({
-      user: sanitizeStaffProfile(applySelfTeacherFallback(staff, authData.user)),
+      user: sanitizeStaffProfile(applyStaffProfileFallbacks(staff, authData.user)),
       accessToken: authData.session.access_token,
       redirectTo: getStaffRedirectPath(staff.role),
     });
@@ -315,6 +323,270 @@ router.post('/forgot-password', loginLimiter, async (req, res) => {
       'If your Staff ID is registered, please contact your Department HOD (for Teachers) or the Chief Admin Office (for HODs) to issue a secure password reset.',
   });
 });
+
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+const AVATAR_ALLOWED_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/pjpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+const AVATAR_ALLOWED_EXTS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.avif',
+]);
+
+function isValidAvatarFileMeta(fileName = '', mimeType = '') {
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  const mime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (ext === '.svg' || mime === 'image/svg+xml') {
+    return false;
+  }
+  if (ext && AVATAR_ALLOWED_EXTS.has(ext)) {
+    return !mime || mime === 'application/octet-stream' || AVATAR_ALLOWED_MIMES.has(mime);
+  }
+  return AVATAR_ALLOWED_MIMES.has(mime);
+}
+
+function validateSafeAvatarStorageUrl(rawUrl) {
+  if (rawUrl === null || rawUrl === undefined) return null;
+  const trimmed = String(rawUrl).trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('/api/mock-storage/')) {
+    if (!isUsingMockDatabase()) return false;
+    if (trimmed.includes('..') || trimmed.includes('\\') || trimmed.includes('\0')) {
+      return false;
+    }
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    let configuredSupabaseHost = '';
+    if (env.supabaseUrl) {
+      try {
+        configuredSupabaseHost = new URL(env.supabaseUrl).hostname.toLowerCase();
+      } catch {
+        configuredSupabaseHost = '';
+      }
+    }
+    const isSupabaseHost =
+      (configuredSupabaseHost && host === configuredSupabaseHost) ||
+      host.endsWith('.supabase.co') ||
+      host.endsWith('.supabase.in');
+
+    if (!isSupabaseHost || !parsed.pathname.startsWith('/storage/v1/')) {
+      return false;
+    }
+    return parsed.toString();
+  } catch {
+    return false;
+  }
+}
+
+const avatarUploadMiddleware = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: AVATAR_MAX_BYTES },
+});
+
+function handleAvatarUpload(req, res, next) {
+  return avatarUploadMiddleware.single('file')(req, res, (err) => {
+    if (err) {
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      return res.status(status).json({
+        error:
+          err.code === 'LIMIT_FILE_SIZE'
+            ? 'Profile photo must be smaller than 5 MB.'
+            : err.message || 'Invalid image upload.',
+      });
+    }
+    return next();
+  });
+}
+
+/**
+ * POST /api/auth/staff-avatar-url
+ * Authenticated Teachers, HODs, and Chief Admin only: creates a signed upload URL for their own profile photo.
+ */
+router.post(
+  '/staff-avatar-url',
+  requireStaffAuth(['teacher', 'hod', 'chief_admin']),
+  async (req, res) => {
+    try {
+      const fileName = String(req.body?.fileName || 'avatar.webp').trim();
+      const contentType = String(req.body?.contentType || 'image/webp').trim();
+      const fileSize = Number(req.body?.fileSize || 0);
+
+      if (fileSize > AVATAR_MAX_BYTES) {
+        return res.status(413).json({ error: 'Profile photo must be under 5 MB.' });
+      }
+      if (!isValidAvatarFileMeta(fileName, contentType)) {
+        return res.status(400).json({
+          error: 'Please upload a valid JPG, PNG, WebP, GIF, or AVIF photo.',
+        });
+      }
+
+      const target = await createSignedUploadTarget({
+        folder: 'avatars',
+        ownerId: req.staff.id,
+        originalName: fileName,
+        contentType,
+        fileSize,
+      });
+
+      return res.json(target);
+    } catch (err) {
+      console.error('Staff avatar upload URL error:', err?.message || err);
+      return res
+        .status(err.statusCode || 500)
+        .json({ error: err.message || 'Could not prepare photo upload.' });
+    }
+  }
+);
+
+/**
+ * POST /api/auth/staff-avatar
+ * Multipart fallback upload that stores the photo cleanly and saves avatar_url on the current staff profile.
+ */
+router.post(
+  '/staff-avatar',
+  requireStaffAuth(['teacher', 'hod', 'chief_admin']),
+  handleAvatarUpload,
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ error: 'Please select an image file.' });
+      }
+      if (!isValidAvatarFileMeta(req.file.originalname, req.file.mimetype)) {
+        return res.status(400).json({
+          error: 'Please upload a valid JPG, PNG, WebP, GIF, or AVIF photo.',
+        });
+      }
+
+      const uploaded = await uploadBufferToStorage({
+        folder: 'avatars',
+        ownerId: req.staff.id,
+        originalName: req.file.originalname || 'avatar.webp',
+        contentType: req.file.mimetype || 'image/webp',
+        buffer: req.file.buffer,
+      });
+
+      const { data: updated, error } = await updateStaffAvatarWithCompat({
+        staff: req.staff,
+        avatarUrl: uploaded.publicUrl,
+      });
+      if (error) throw error;
+
+      await recordAuditLog({
+        actorStaffId: req.staff.id,
+        actorLoginId: req.staff.login_id,
+        actorRole: req.staff.role,
+        action: 'UPDATE_STAFF_AVATAR',
+        targetType: 'staff_profiles',
+        targetId: req.staff.id,
+      });
+
+      return res.json({
+        profile: sanitizeStaffProfile(updated),
+        avatarUrl: uploaded.publicUrl,
+      });
+    } catch (err) {
+      console.error('Staff avatar upload error:', err?.message || err);
+      return res
+        .status(err.statusCode || 500)
+        .json({ error: err.message || 'Failed to upload profile photo.' });
+    }
+  }
+);
+
+/**
+ * PATCH /api/auth/staff-profile
+ * Persists a newly uploaded signed avatarUrl (or removes it when null) for the authenticated staff member.
+ */
+router.patch(
+  '/staff-profile',
+  requireStaffAuth(['teacher', 'hod', 'chief_admin']),
+  async (req, res) => {
+    try {
+      const validatedUrl = validateSafeAvatarStorageUrl(req.body?.avatarUrl);
+      if (validatedUrl === false) {
+        return res.status(400).json({
+          error: 'Profile photo URL must belong to authorized university storage.',
+        });
+      }
+
+      const { data: updated, error } = await updateStaffAvatarWithCompat({
+        staff: req.staff,
+        avatarUrl: validatedUrl,
+      });
+      if (error) throw error;
+
+      await recordAuditLog({
+        actorStaffId: req.staff.id,
+        actorLoginId: req.staff.login_id,
+        actorRole: req.staff.role,
+        action: validatedUrl ? 'UPDATE_STAFF_AVATAR' : 'REMOVE_STAFF_AVATAR',
+        targetType: 'staff_profiles',
+        targetId: req.staff.id,
+      });
+
+      return res.json({
+        profile: sanitizeStaffProfile(updated),
+      });
+    } catch (err) {
+      console.error('Staff profile update error:', err?.message || err);
+      return res
+        .status(500)
+        .json({ error: err?.message || 'Failed to update profile.' });
+    }
+  }
+);
+
+/**
+ * DELETE /api/auth/staff-avatar
+ * Removes the current staff member's profile photo cleanly.
+ */
+router.delete(
+  '/staff-avatar',
+  requireStaffAuth(['teacher', 'hod', 'chief_admin']),
+  async (req, res) => {
+    try {
+      const { data: updated, error } = await updateStaffAvatarWithCompat({
+        staff: req.staff,
+        avatarUrl: null,
+      });
+      if (error) throw error;
+
+      await recordAuditLog({
+        actorStaffId: req.staff.id,
+        actorLoginId: req.staff.login_id,
+        actorRole: req.staff.role,
+        action: 'REMOVE_STAFF_AVATAR',
+        targetType: 'staff_profiles',
+        targetId: req.staff.id,
+      });
+
+      return res.json({
+        profile: sanitizeStaffProfile(updated),
+      });
+    } catch (err) {
+      console.error('Remove staff avatar error:', err?.message || err);
+      return res.status(500).json({ error: 'Failed to remove profile photo.' });
+    }
+  }
+);
 
 /**
  * POST /api/auth/logout

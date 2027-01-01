@@ -25,6 +25,7 @@ import DashboardSkeleton from '../components/DashboardSkeleton.jsx';
 import NoteViewerModal from '../components/NoteViewerModal.jsx';
 import NoticeBanner from '../components/NoticeBanner.jsx';
 import NotificationChatBoard from '../components/NotificationChatBoard.jsx';
+import StaffAvatar from '../components/StaffAvatar.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useRealtimeMessages } from '../hooks/useRealtimeMessages.js';
 import { apiRequest } from '../services/api.js';
@@ -59,7 +60,7 @@ function writeNotifSeenTs(murId, ts) {
 }
 
 function getCacheKey(murId) {
-  return `mu_student_dash_v1_${murId || 'active'}`;
+  return `mu_student_dash_v2_${murId || 'active'}`;
 }
 
 function readCachedDashboard(murId) {
@@ -361,9 +362,15 @@ function buildSubjectCardsFromList(allSubjects) {
         ? parseTermFromLabel(firstNote.semester, firstNote)
         : parseTermFromLabel((sub.targetTerms || [])[0] || 'ALL');
 
+      const primaryAvatarUrl =
+        sortedNotes.find((n) => n.uploaded_by_avatar_url)?.uploaded_by_avatar_url ||
+        sub.primaryAvatarUrl ||
+        null;
+
       return {
         subjectName: sub.subjectName,
         teacherNames: Array.from(teachers),
+        primaryAvatarUrl,
         notes: sortedNotes,
         unitLabels,
         latestTime,
@@ -705,9 +712,15 @@ export default function StudentDashboard() {
           ? new Date(sortedNotes[0].created_at).getTime()
           : 0;
 
+        const primaryAvatarUrl =
+          sortedNotes.find((n) => n.uploaded_by_avatar_url)?.uploaded_by_avatar_url ||
+          sub.primaryAvatarUrl ||
+          null;
+
         map.set(sub.subjectName, {
           subjectName: sub.subjectName,
           teacherNames: Array.from(teachers),
+          primaryAvatarUrl,
           notes: sortedNotes,
           unitLabels,
           latestTime,
@@ -804,6 +817,15 @@ export default function StudentDashboard() {
     if (fromNotes.length > 0) return fromNotes;
     const subEntry = allSubjects.find((s) => s.subjectName === selectedSubject);
     return subEntry?.teacherNames || [];
+  }, [selectedSubjectAllNotes, allSubjects, selectedSubject]);
+
+  const selectedSubjectPrimaryAvatar = useMemo(() => {
+    const fromNote = selectedSubjectAllNotes.find(
+      (n) => n.uploaded_by_avatar_url
+    )?.uploaded_by_avatar_url;
+    if (fromNote) return fromNote;
+    const subEntry = allSubjects.find((s) => s.subjectName === selectedSubject);
+    return subEntry?.primaryAvatarUrl || null;
   }, [selectedSubjectAllNotes, allSubjects, selectedSubject]);
 
   const unitButtons = useMemo(() => {
@@ -1150,8 +1172,14 @@ export default function StudentDashboard() {
       onClick={onClick}
     >
       <div className="mu-subject-dir-head">
-        <span className="mu-subject-dot">
-          <BookOpen size={17} strokeWidth={2} />
+        <span className={`mu-subject-dot ${sub.primaryAvatarUrl ? 'has-avatar' : ''}`}>
+          <StaffAvatar
+            src={sub.primaryAvatarUrl}
+            name={sub.teacherNames?.[0] || sub.subjectName}
+            fallbackIcon={BookOpen}
+            iconSize={17}
+            iconStrokeWidth={2}
+          />
         </span>
         <div className="mu-subject-dir-title-wrap">
           <h4 className="mu-subject-name">{sub.subjectName}</h4>
@@ -1176,8 +1204,14 @@ export default function StudentDashboard() {
 
         <div className="mu-subject-dir-foot">
           <div className="mu-subject-dir-teacher">
-            <span className="mu-teacher-badge-icon">
-              <UserCheck size={14} strokeWidth={2.1} />
+            <span className={`mu-teacher-badge-icon ${sub.primaryAvatarUrl ? 'has-avatar' : ''}`}>
+              <StaffAvatar
+                src={sub.primaryAvatarUrl}
+                name={sub.teacherNames?.[0] || 'Faculty'}
+                fallbackIcon={UserCheck}
+                iconSize={14}
+                iconStrokeWidth={2.1}
+              />
             </span>
             <span>
               {sub.teacherNames.length > 0
@@ -1227,9 +1261,21 @@ export default function StudentDashboard() {
           </div>
 
           <h4 className="mu-unit-full-title">{note.title}</h4>
-          {showSubjectContext && note.subject_name && (
+          {note.subject_name && (showSubjectContext || note.uploaded_by_avatar_url) && (
             <div className="mu-unit-full-subject-sub">
-              <BookOpen size={12} strokeWidth={2} />
+              <span
+                className={`mu-note-sub-avatar is-on-dark ${
+                  note.uploaded_by_avatar_url ? 'has-avatar' : ''
+                }`}
+              >
+                <StaffAvatar
+                  src={note.uploaded_by_avatar_url}
+                  name={note.uploaded_by_name || note.subject_name}
+                  fallbackIcon={BookOpen}
+                  iconSize={12}
+                  iconStrokeWidth={2}
+                />
+              </span>
               <span>{note.subject_name}</span>
             </div>
           )}
@@ -1240,8 +1286,14 @@ export default function StudentDashboard() {
 
           <div className="mu-unit-full-foot">
             <div className="mu-subject-dir-teacher">
-              <span className="mu-teacher-badge-icon">
-                <UserCheck size={14} strokeWidth={2.1} />
+              <span className={`mu-teacher-badge-icon ${note.uploaded_by_avatar_url ? 'has-avatar' : ''}`}>
+                <StaffAvatar
+                  src={note.uploaded_by_avatar_url}
+                  name={note.uploaded_by_name || 'Faculty'}
+                  fallbackIcon={UserCheck}
+                  iconSize={14}
+                  iconStrokeWidth={2.1}
+                />
               </span>
               <span>{note.uploaded_by_name || 'Faculty'}</span>
             </div>
@@ -1647,7 +1699,19 @@ export default function StudentDashboard() {
 
                         <h4 className="mu-unit-full-title">{syl.title}</h4>
                         <div className="mu-unit-full-subject-sub">
-                          <BookOpen size={12} strokeWidth={2} />
+                          <span
+                            className={`mu-note-sub-avatar is-on-dark ${
+                              syl.uploaded_by_avatar_url ? 'has-avatar' : ''
+                            }`}
+                          >
+                            <StaffAvatar
+                              src={syl.uploaded_by_avatar_url}
+                              name={syl.uploaded_by_name || 'Department'}
+                              fallbackIcon={BookOpen}
+                              iconSize={12}
+                              iconStrokeWidth={2}
+                            />
+                          </span>
                           <span>
                             {syl.course_filter} • {syl.department_code}
                           </span>
@@ -1660,8 +1724,18 @@ export default function StudentDashboard() {
                         )}
                         <div className="mu-unit-full-foot mu-syllabus-card-foot">
                           <div className="mu-subject-dir-teacher">
-                            <span className="mu-teacher-badge-icon">
-                              <UserCheck size={14} strokeWidth={2.1} />
+                            <span
+                              className={`mu-teacher-badge-icon ${
+                                syl.uploaded_by_avatar_url ? 'has-avatar' : ''
+                              }`}
+                            >
+                              <StaffAvatar
+                                src={syl.uploaded_by_avatar_url}
+                                name={syl.uploaded_by_name || 'Department'}
+                                fallbackIcon={UserCheck}
+                                iconSize={14}
+                                iconStrokeWidth={2.1}
+                              />
                             </span>
                             <span>{syl.uploaded_by_name || 'Department'}</span>
                           </div>
@@ -2029,7 +2103,20 @@ export default function StudentDashboard() {
                 >
                   <ArrowLeft size={16} strokeWidth={2.3} />
                 </button>
-                <div className="mu-slim-head-title-wrap">
+                <div className="mu-slim-head-title-wrap mu-slim-head-title-row">
+                  <span
+                    className={`mu-slim-head-subject-avatar ${
+                      selectedSubjectPrimaryAvatar ? 'has-avatar' : ''
+                    }`}
+                  >
+                    <StaffAvatar
+                      src={selectedSubjectPrimaryAvatar}
+                      name={selectedSubjectTeachers[0] || selectedSubject}
+                      fallbackIcon={BookOpen}
+                      iconSize={16}
+                      iconStrokeWidth={2.1}
+                    />
+                  </span>
                   <h2>{selectedSubject}</h2>
                 </div>
                 <span className="mu-slim-head-term">
@@ -2039,7 +2126,15 @@ export default function StudentDashboard() {
 
               <div className="mu-slim-head-bottom">
                 <span className="mu-slim-teacher-chip">
-                  <UserCheck size={13} strokeWidth={2.1} />
+                  <span className={`mu-slim-teacher-avatar ${selectedSubjectPrimaryAvatar ? 'has-avatar' : ''}`}>
+                    <StaffAvatar
+                      src={selectedSubjectPrimaryAvatar}
+                      name={selectedSubjectTeachers[0] || 'Faculty'}
+                      fallbackIcon={UserCheck}
+                      iconSize={13}
+                      iconStrokeWidth={2.1}
+                    />
+                  </span>
                   <span>
                     {selectedSubjectTeachers.length > 0
                       ? selectedSubjectTeachers.join(', ')
